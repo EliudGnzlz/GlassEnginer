@@ -40,12 +40,21 @@ namespace UnityEngine.UI
             System.Exception? ultimo=null; foreach (var raiz in pendientes) { try { if (raiz!=null && raiz.gameObject!=null) Reconstruir(raiz); } catch (System.Exception e) { Cola.Add(raiz); ultimo=e; } } if (ultimo!=null) throw ultimo;
         }
 
-        private static int Profundidad(ILayoutController c)
+        private static int Profundidad(Component? c)
         {
             int d = 0;
-            for (var t = (c as Component)?.transform; t != null; t = t.parent) d++;
+            for (var t = c?.transform; t != null; t = t.parent) d++;
             return d;
         }
+
+        // A igual profundidad, el autocontrolador (fitter) dimensiona
+        // su objeto antes de que el grupo del mismo objeto coloque a
+        // los hijos dentro de ese tamaño; el controlador de usuario
+        // va después de ambos. El índice de recogida desempata el
+        // resto: List.Sort no es estable y el orden de fases no puede
+        // depender de él.
+        private static int Prioridad(ILayoutController c) =>
+            c is ILayoutSelfController ? 0 : c is ILayoutGroup ? 1 : 2;
 
         private static void Reconstruir(RectTransform raiz)
         {
@@ -55,10 +64,35 @@ namespace UnityEngine.UI
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<ContentSizeFitter>());
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<AspectRatioFitter>());
             foreach (var c in raiz.gameObject.GetComponentsInChildren<Component>()) if (c is ILayoutController u && !controladores.Contains(u)) controladores.Add(u);
-            controladores.Sort((a, b) => Profundidad(a).CompareTo(Profundidad(b)));
-            // Unity: horizontal bottom-up, vertical top-down.
-            for (int i = controladores.Count - 1; i >= 0; i--) controladores[i].SetLayoutHorizontal();
-            foreach (var c in controladores) c.SetLayoutVertical();
+            var ordenados = new System.Collections.Generic.List<(ILayoutController c, int i)>();
+            for (int i = 0; i < controladores.Count; i++) ordenados.Add((controladores[i], i));
+            ordenados.Sort((a, b) =>
+            {
+                int d = Profundidad(a.c as Component).CompareTo(Profundidad(b.c as Component));
+                if (d != 0) return d;
+                int p = Prioridad(a.c).CompareTo(Prioridad(b.c));
+                return p != 0 ? p : a.i.CompareTo(b.i);
+            });
+            var elementos = new System.Collections.Generic.List<(ILayoutElement e, int i)>();
+            int indice = 0;
+            foreach (var c in raiz.gameObject.GetComponentsInChildren<Component>())
+                if (c is ILayoutElement e) elementos.Add((e, indice++));
+            // Unity (Auto Layout): por eje, primero la entrada
+            // bottom-up (los hijos antes que el padre, para que el
+            // padre use sus preferred) y después la colocación
+            // top-down (el padre antes que los hijos, para que el
+            // hijo coloque dentro del tamaño ya asignado). Eje
+            // horizontal completo y luego el vertical completo: el
+            // alto puede depender del ancho ya fijado.
+            elementos.Sort((a, b) =>
+            {
+                int d = Profundidad(b.e as Component).CompareTo(Profundidad(a.e as Component));
+                return d != 0 ? d : a.i.CompareTo(b.i);
+            });
+            foreach (var (e, _) in elementos) e.CalculateLayoutInputHorizontal();
+            foreach (var (c, _) in ordenados) c.SetLayoutHorizontal();
+            foreach (var (e, _) in elementos) e.CalculateLayoutInputVertical();
+            foreach (var (c, _) in ordenados) c.SetLayoutVertical();
         }
     }
 

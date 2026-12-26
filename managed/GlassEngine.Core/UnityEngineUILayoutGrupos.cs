@@ -89,7 +89,73 @@ namespace UnityEngine.UI
                 if (c is ILayoutIgnorer ig && ig.ignoreLayout) return true;
             return rt.gameObject.GetComponent<LayoutElement>()?.ignoreLayout ?? false;
         }
-        protected Rect RectPropio => transform is RectTransform rt ? rt.rect : new Rect(0, 0, 0, 0);
+        /// <summary>
+        /// Rect propio en la convención del dorado layout-ui: origen en
+        /// la esquina inferior izquierda y anchoredPosition medido
+        /// desde esa esquina (hijo0 x=25 en padre de 200 con hijo de
+        /// 50). El tamaño sale del RectTransform propio, nazca como
+        /// transform de escena o por AddComponent; antes, en el
+        /// segundo caso, el rect era 0x0 y la fase vertical colocaba
+        /// desde y=0 con alto 0. Deuda declarada: no es el
+        /// anchoredPosition centrado en el ancla de Unity; cambiar la
+        /// convención movería el dorado 25/0/85 y va en su propio
+        /// bloque con su propio dorado.
+        /// </summary>
+        protected Rect RectPropio
+        {
+            get
+            {
+                var rt = gameObject?.GetComponent<RectTransform>()
+                    ?? transform as RectTransform;
+                if (rt is null) return new Rect(0, 0, 0, 0);
+                Rect rect = rt.rect;
+                return new Rect(0, 0, rect.width, rect.height);
+            }
+        }
+
+        /// <summary>Ancho que el grupo asigna al hijo: el preferred de
+        /// su ILayoutElement de mayor prioridad si lo declara, si no
+        /// su ancho actual.</summary>
+        protected static float AnchoPreferido(RectTransform h)
+        {
+            ILayoutElement? mejor = null;
+            foreach (var c in h.gameObject.GetComponents<Component>())
+                if (c is ILayoutElement e && e.preferredWidth > 0f
+                    && (mejor is null || e.layoutPriority >= mejor.layoutPriority))
+                    mejor = e;
+            return mejor?.preferredWidth ?? h.rect.width;
+        }
+
+        /// <summary>Alto que el grupo asigna al hijo, espejo de
+        /// <see cref="AnchoPreferido"/>.</summary>
+        protected static float AltoPreferido(RectTransform h)
+        {
+            ILayoutElement? mejor = null;
+            foreach (var c in h.gameObject.GetComponents<Component>())
+                if (c is ILayoutElement e && e.preferredHeight > 0f
+                    && (mejor is null || e.layoutPriority >= mejor.layoutPriority))
+                    mejor = e;
+            return mejor?.preferredHeight ?? h.rect.height;
+        }
+
+        /// <summary>Escribe solo el eje X del hijo (posición y, si el
+        /// grupo controla el ancho, sizeDelta.x). El eje Y queda
+        /// intacto: es de la fase vertical.</summary>
+        protected static void EscribirX(RectTransform h, float x, float? ancho)
+        {
+            if (ancho.HasValue)
+                h.sizeDelta = new Vector2(ancho.Value, h.sizeDelta.y);
+            h.anchoredPosition = new Vector2(x, h.anchoredPosition.y);
+        }
+
+        /// <summary>Escribe solo el eje Y del hijo. El eje X queda
+        /// intacto: es de la fase horizontal.</summary>
+        protected static void EscribirY(RectTransform h, float y, float? alto)
+        {
+            if (alto.HasValue)
+                h.sizeDelta = new Vector2(h.sizeDelta.x, alto.Value);
+            h.anchoredPosition = new Vector2(h.anchoredPosition.x, y);
+        }
 
         public virtual float minWidth => preferredWidth;
         public virtual float preferredWidth => 0f;
@@ -114,7 +180,9 @@ namespace UnityEngine.UI
     }
 
     /// <summary>Grupo horizontal de Unity: coloca los hijos en fila
-    /// con padding/spacing reales sobre anchoredPosition/sizeDelta.</summary>
+    /// con padding/spacing reales. Cada fase escribe solo su eje,
+    /// como en Unity: SetLayoutHorizontal el X y SetLayoutVertical
+    /// el Y.</summary>
     public class HorizontalLayoutGroup : HorizontalOrVerticalLayoutGroup
     {
         public override float preferredWidth
@@ -123,65 +191,97 @@ namespace UnityEngine.UI
             {
                 var hijos = Hijos();
                 float total = padding?.horizontal ?? 0;
-                foreach (var h in hijos) total += h.sizeDelta.x;
+                foreach (var h in hijos) total += AnchoPreferido(h);
                 if (hijos.Count > 1) total += spacing * (hijos.Count - 1);
                 return total;
             }
         }
-        public override void SetLayoutHorizontal() => Colocar(true);
-        public override void SetLayoutVertical() { }
-
-        private void Colocar(bool _)
+        public override float preferredHeight
         {
-            var hijos = Hijos();
+            get
+            {
+                float mayor = 0f;
+                foreach (var h in Hijos())
+                    mayor = System.Math.Max(mayor, AltoPreferido(h));
+                return (padding?.vertical ?? 0) + mayor;
+            }
+        }
+
+        public override void SetLayoutHorizontal()
+        {
             Rect rect = RectPropio;
             float x = rect.xMin + (padding?.left ?? 0);
-            float alto = rect.height - (padding?.vertical ?? 0);
-            foreach (var h in hijos)
+            foreach (var h in Hijos())
             {
-                float w = h.rect.width;
-                float hh = childControlHeight ? alto : h.rect.height;
-                if (childControlWidth || childForceExpandWidth)
-                    h.sizeDelta = new Vector2(w, hh);
-                h.anchoredPosition = new Vector2(
-                    x + w * h.pivot.x, rect.yMax - (padding?.top ?? 0) - hh * (1f - h.pivot.y));
+                float w = AnchoPreferido(h);
+                EscribirX(h, x + w * h.pivot.x,
+                    childControlWidth || childForceExpandWidth ? w : null);
                 x += w + spacing;
+            }
+        }
+
+        public override void SetLayoutVertical()
+        {
+            Rect rect = RectPropio;
+            float alto = rect.height - (padding?.vertical ?? 0);
+            foreach (var h in Hijos())
+            {
+                float hh = childControlHeight ? alto : AltoPreferido(h);
+                EscribirY(h,
+                    rect.yMax - (padding?.top ?? 0) - hh * (1f - h.pivot.y),
+                    childControlHeight || childForceExpandHeight ? hh : null);
             }
         }
     }
 
-    /// <summary>Grupo vertical de Unity: coloca los hijos en columna.</summary>
+    /// <summary>Grupo vertical de Unity: coloca los hijos en columna.
+    /// Cada fase escribe solo su eje, como en Unity.</summary>
     public class VerticalLayoutGroup : HorizontalOrVerticalLayoutGroup
     {
+        public override float preferredWidth
+        {
+            get
+            {
+                float mayor = 0f;
+                foreach (var h in Hijos())
+                    mayor = System.Math.Max(mayor, AnchoPreferido(h));
+                return (padding?.horizontal ?? 0) + mayor;
+            }
+        }
         public override float preferredHeight
         {
             get
             {
                 var hijos = Hijos();
                 float total = padding?.vertical ?? 0;
-                foreach (var h in hijos) total += h.sizeDelta.y;
+                foreach (var h in hijos) total += AltoPreferido(h);
                 if (hijos.Count > 1) total += spacing * (hijos.Count - 1);
                 return total;
             }
         }
-        public override void SetLayoutHorizontal() { }
-        public override void SetLayoutVertical() => Colocar();
 
-        private void Colocar()
+        public override void SetLayoutHorizontal()
         {
-            var hijos = Hijos();
+            Rect rect = RectPropio;
+            float ancho = rect.width - (padding?.horizontal ?? 0);
+            foreach (var h in Hijos())
+            {
+                float w = childControlWidth ? ancho : AnchoPreferido(h);
+                EscribirX(h,
+                    rect.xMin + (padding?.left ?? 0) + w * h.pivot.x,
+                    childControlWidth || childForceExpandWidth ? w : null);
+            }
+        }
+
+        public override void SetLayoutVertical()
+        {
             Rect rect = RectPropio;
             float y = rect.yMax - (padding?.top ?? 0);
-            float ancho = rect.width - (padding?.horizontal ?? 0);
-            foreach (var h in hijos)
+            foreach (var h in Hijos())
             {
-                float hh = h.rect.height;
-                float w = childControlWidth ? ancho : h.rect.width;
-                if (childControlHeight || childForceExpandHeight)
-                    h.sizeDelta = new Vector2(w, hh);
-                h.anchoredPosition = new Vector2(
-                    rect.xMin + (padding?.left ?? 0) + w * h.pivot.x,
-                    y - hh * (1f - h.pivot.y));
+                float hh = AltoPreferido(h);
+                EscribirY(h, y - hh * (1f - h.pivot.y),
+                    childControlHeight || childForceExpandHeight ? hh : null);
                 y -= hh + spacing;
             }
         }
@@ -224,32 +324,54 @@ namespace UnityEngine.UI
         public override float preferredHeight => (padding?.vertical ?? 0)
             + System.Math.Max(1, (Hijos().Count + System.Math.Max(1, constraintCount) - 1) / System.Math.Max(1, constraintCount)) * cellSize.y
             + System.Math.Max(0, (Hijos().Count + System.Math.Max(1, constraintCount) - 1) / System.Math.Max(1, constraintCount) - 1) * spacing.y;
-        public override void SetLayoutHorizontal() => Colocar();
-        public override void SetLayoutVertical() { }
-
-        private void Colocar()
-        {
-            var hijos = Hijos();
-            Rect rect = RectPropio;
-            int columnas = constraint == Constraint.FixedColumnCount
+        // Cada fase escribe solo su eje; el número de columnas se
+        // lee del ancho propio en ambas (lectura, no escritura), así
+        // la fila de la fase vertical sale del mismo reparto que la
+        // columna de la horizontal aunque el ancho cambiara entre
+        // fases por un fitter del propio objeto.
+        private int Columnas(Rect rect) =>
+            constraint == Constraint.FixedColumnCount
                 ? System.Math.Max(1, constraintCount)
                 : System.Math.Max(1, (int)((rect.width - (padding?.horizontal ?? 0) + spacing.x)
                     / System.Math.Max(1f, cellSize.x + spacing.x)));
+
+        public override void SetLayoutHorizontal()
+        {
+            var hijos = Hijos();
+            Rect rect = RectPropio;
+            int columnas = Columnas(rect);
             for (int i = 0; i < hijos.Count; i++)
             {
-                int col = i % columnas, fila = i / columnas;
+                int col = i % columnas;
                 var h = hijos[i];
-                h.sizeDelta = cellSize;
-                h.anchoredPosition = new Vector2(
+                EscribirX(h,
                     rect.xMin + (padding?.left ?? 0) + col * (cellSize.x + spacing.x)
                         + cellSize.x * h.pivot.x,
+                    cellSize.x);
+            }
+        }
+
+        public override void SetLayoutVertical()
+        {
+            var hijos = Hijos();
+            Rect rect = RectPropio;
+            int columnas = Columnas(rect);
+            for (int i = 0; i < hijos.Count; i++)
+            {
+                int fila = i / columnas;
+                var h = hijos[i];
+                EscribirY(h,
                     rect.yMax - (padding?.top ?? 0) - fila * (cellSize.y + spacing.y)
-                        - cellSize.y * (1f - h.pivot.y));
+                        - cellSize.y * (1f - h.pivot.y),
+                    cellSize.y);
             }
         }
     }
 
-    /// <summary>Ajuste de tamaño al contenido de Unity.</summary>
+    /// <summary>Ajuste de tamaño al contenido de Unity. Cada fase
+    /// ajusta solo su eje: SetLayoutHorizontal el ancho según
+    /// horizontalFit y SetLayoutVertical el alto según verticalFit,
+    /// sin tocar el otro eje ni recalcular su entrada.</summary>
     public class ContentSizeFitter : EventSystems.UIBehaviour,
         ILayoutSelfController
     {
@@ -263,26 +385,63 @@ namespace UnityEngine.UI
         public FitMode horizontalFit { get; set; }
         public FitMode verticalFit { get; set; }
 
-        public void SetLayoutHorizontal() => Ajustar();
-        public void SetLayoutVertical() => Ajustar();
-
-        private void Ajustar()
+        // El ILayoutElement de mayor layoutPriority del objeto que
+        // declara el valor pedido (el grupo, un LayoutElement o uno
+        // de usuario), como elige LayoutUtility en Unity: un
+        // LayoutElement con preferred -1 no tapa al grupo.
+        private ILayoutElement? Elemento(bool horizontal, FitMode modo)
         {
+            ILayoutElement? mejor = null;
+            foreach (var c in gameObject.GetComponents<Component>())
+            {
+                if (c is not ILayoutElement e) continue;
+                float valor = (horizontal, modo) switch
+                {
+                    (true, FitMode.PreferredSize) => e.preferredWidth,
+                    (true, _) => e.minWidth,
+                    (false, FitMode.PreferredSize) => e.preferredHeight,
+                    (false, _) => e.minHeight,
+                };
+                if (valor >= 0f
+                    && (mejor is null || e.layoutPriority >= mejor.layoutPriority))
+                    mejor = e;
+            }
+            return mejor;
+        }
+
+        public void SetLayoutHorizontal()
+        {
+            if (horizontalFit == FitMode.Unconstrained) return;
             var rt = gameObject?.GetComponent<RectTransform>(); if (rt is null) return;
-            var elemento = GetComponent<LayoutGroup>() as ILayoutElement ?? GetComponent<LayoutElement>() as ILayoutElement;
-            if (elemento is null) return;
+            var elemento = Elemento(true, horizontalFit); if (elemento is null) return;
             elemento.CalculateLayoutInputHorizontal();
+            float ancho = horizontalFit == FitMode.PreferredSize
+                ? elemento.preferredWidth : elemento.minWidth;
+            rt.sizeDelta = new Vector2(
+                System.Math.Max(0f, ancho), rt.sizeDelta.y);
+        }
+
+        public void SetLayoutVertical()
+        {
+            if (verticalFit == FitMode.Unconstrained) return;
+            var rt = gameObject?.GetComponent<RectTransform>(); if (rt is null) return;
+            var elemento = Elemento(false, verticalFit); if (elemento is null) return;
             elemento.CalculateLayoutInputVertical();
-            Vector2 size = rt.sizeDelta;
-            if (horizontalFit == FitMode.PreferredSize) size.x = elemento.preferredWidth;
-            else if (horizontalFit == FitMode.MinSize) size.x = elemento.minWidth;
-            if (verticalFit == FitMode.PreferredSize) size.y = elemento.preferredHeight;
-            else if (verticalFit == FitMode.MinSize) size.y = elemento.minHeight;
-            rt.sizeDelta = size;
+            float alto = verticalFit == FitMode.PreferredSize
+                ? elemento.preferredHeight : elemento.minHeight;
+            rt.sizeDelta = new Vector2(
+                rt.sizeDelta.x, System.Math.Max(0f, alto));
         }
     }
 
-    /// <summary>Ajuste de proporción de Unity.</summary>
+    /// <summary>Ajuste de proporción de Unity, con mecanismo real
+    /// por eje: HeightControlsWidth escribe el ancho en la fase
+    /// horizontal y WidthControlsHeight el alto en la vertical;
+    /// FitInParent/EnvelopeParent calculan cada eje desde el rect
+    /// del padre en su fase, sin leer el eje que la otra fase acaba
+    /// de escribir. Sin padre RectTransform, esos dos modos no
+    /// escriben nada (declarado: no hay rect contra el que ajustar).
+    /// </summary>
     public class AspectRatioFitter : EventSystems.UIBehaviour,
         ILayoutSelfController
     {
@@ -298,8 +457,42 @@ namespace UnityEngine.UI
         public AspectMode aspectMode { get; set; }
         public float aspectRatio { get; set; } = 1f;
 
-        public void SetLayoutHorizontal() { }
-        public void SetLayoutVertical() { }
+        private Rect? RectPadre =>
+            transform?.parent?.gameObject?.GetComponent<RectTransform>()?.rect;
+
+        public void SetLayoutHorizontal()
+        {
+            if (aspectRatio <= 0f) return;
+            var rt = gameObject?.GetComponent<RectTransform>(); if (rt is null) return;
+            float? ancho = aspectMode switch
+            {
+                AspectMode.HeightControlsWidth => rt.sizeDelta.y * aspectRatio,
+                AspectMode.FitInParent when RectPadre is Rect p =>
+                    System.Math.Min(p.width, p.height * aspectRatio),
+                AspectMode.EnvelopeParent when RectPadre is Rect p =>
+                    System.Math.Max(p.width, p.height * aspectRatio),
+                _ => null,
+            };
+            if (ancho.HasValue)
+                rt.sizeDelta = new Vector2(ancho.Value, rt.sizeDelta.y);
+        }
+
+        public void SetLayoutVertical()
+        {
+            if (aspectRatio <= 0f) return;
+            var rt = gameObject?.GetComponent<RectTransform>(); if (rt is null) return;
+            float? alto = aspectMode switch
+            {
+                AspectMode.WidthControlsHeight => rt.sizeDelta.x / aspectRatio,
+                AspectMode.FitInParent when RectPadre is Rect p =>
+                    System.Math.Min(p.height, p.width / aspectRatio),
+                AspectMode.EnvelopeParent when RectPadre is Rect p =>
+                    System.Math.Max(p.height, p.width / aspectRatio),
+                _ => null,
+            };
+            if (alto.HasValue)
+                rt.sizeDelta = new Vector2(rt.sizeDelta.x, alto.Value);
+        }
     }
 }
 

@@ -4,13 +4,20 @@ using UnityEngine.UI;
 namespace GlassEngine.Core.Scripts
 {
     /// <summary>
-    /// Dorado layout-ui: rect numéricos ignoreLayout on/off y cola por raíz.
-    /// Escenario fijo medido de verdad (ningún valor escrito): padre
-    /// 200x100 con HorizontalLayoutGroup spacing 10, 3 hijos 50x20 y el
-    /// hijo1 con LayoutElement.ignoreLayout. <see cref="Medir"/> devuelve
-    /// los valores medidos para que el export LayoutDoradoProbeRun los
-    /// entregue como JSON a la sonda E2E de Rust, que aserta los dorados;
-    /// <see cref="Correr"/> sigue logueando lo mismo gated por entorno.
+    /// Dorado layout-ui: rect numéricos ignoreLayout on/off, cola por
+    /// raíz y fases por eje. Escenarios fijos medidos de verdad
+    /// (ningún valor escrito): padre 200x100 con HorizontalLayoutGroup
+    /// spacing 10, 3 hijos 50x20 y el hijo1 con
+    /// LayoutElement.ignoreLayout; aislamiento de fase en Vertical,
+    /// Horizontal y Grid con centinelas en el eje que la fase no debe
+    /// tocar; Grid padre que asigna el alto a un HorizontalLayoutGroup
+    /// hijo en la fase vertical (solo sale bien si esa fase corre
+    /// top-down); ContentSizeFitter vertical y AspectRatioFitter en
+    /// sus dos modos de control. <see cref="Medir"/> devuelve los
+    /// valores medidos para que el export LayoutDoradoProbeRun los
+    /// entregue como JSON a la sonda E2E de Rust, que aserta los
+    /// dorados; <see cref="Correr"/> sigue logueando lo mismo gated
+    /// por entorno.
     /// </summary>
     public static class LayoutDoradoProbe
     {
@@ -23,6 +30,20 @@ namespace GlassEngine.Core.Scripts
             public int AscensoDelta;
             public float AscensoHijo0X;
             public float FitterSizeDeltaX, FitterSizeDeltaY;
+            // Fases por eje: centinelas en el eje no tocado.
+            public float VertXTrasH, VertYTrasH, VertSizeYTrasH;
+            public float VertXTrasV, VertYTrasV, VertHijo1YTrasV;
+            public float HorizXTrasV, HorizYTrasV, HorizSizeXTrasV;
+            public float HorizXTrasH, HorizYTrasH;
+            public float GridXTrasH, GridYTrasH, GridSizeYTrasH;
+            public float GridXTrasV, GridHijo2YTrasV;
+            // Anidado top-down en fase vertical.
+            public float AnidadoInnerSizeY, AnidadoInnerY;
+            public float AnidadoNietoX, AnidadoNietoY, AnidadoNietoSizeY;
+            // Fitters por eje.
+            public float FitterVerticalSizeX, FitterVerticalSizeY;
+            public float AspectoAnchoX, AspectoAnchoY;
+            public float AspectoAltoX, AspectoAltoY;
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -39,6 +60,12 @@ namespace GlassEngine.Core.Scripts
                 Debug.Log($"[LayoutDorado] cola raices distintas delta={r.ColaRaicesDistintasDelta}");
                 Debug.Log($"[LayoutDorado] ascenso hijo delta={r.AscensoDelta} x={r.AscensoHijo0X}");
                 Debug.Log($"[LayoutDorado] fitter grupo sizeDelta x={r.FitterSizeDeltaX} y={r.FitterSizeDeltaY}");
+                Debug.Log($"[LayoutDorado] vertical trasH x={r.VertXTrasH} y={r.VertYTrasH} sizeY={r.VertSizeYTrasH} trasV x={r.VertXTrasV} y={r.VertYTrasV} hijo1y={r.VertHijo1YTrasV}");
+                Debug.Log($"[LayoutDorado] horizontal trasV x={r.HorizXTrasV} y={r.HorizYTrasV} sizeX={r.HorizSizeXTrasV} trasH x={r.HorizXTrasH} y={r.HorizYTrasH}");
+                Debug.Log($"[LayoutDorado] grid trasH x={r.GridXTrasH} y={r.GridYTrasH} sizeY={r.GridSizeYTrasH} trasV x={r.GridXTrasV} hijo2y={r.GridHijo2YTrasV}");
+                Debug.Log($"[LayoutDorado] anidado inner sizeY={r.AnidadoInnerSizeY} y={r.AnidadoInnerY} nieto x={r.AnidadoNietoX} y={r.AnidadoNietoY} sizeY={r.AnidadoNietoSizeY}");
+                Debug.Log($"[LayoutDorado] fitter vertical sizeDelta x={r.FitterVerticalSizeX} y={r.FitterVerticalSizeY}");
+                Debug.Log($"[LayoutDorado] aspecto ancho-controla x={r.AspectoAnchoX} y={r.AspectoAnchoY} alto-controla x={r.AspectoAltoX} y={r.AspectoAltoY}");
                 Debug.Log("[LayoutDorado] FIN");
             }
             catch (System.Exception e) { Debug.Log("[LayoutDorado] STACK " + e); }
@@ -97,7 +124,134 @@ namespace GlassEngine.Core.Scripts
             LayoutRebuilder.ForceRebuildLayoutImmediate(rt);
             r.FitterSizeDeltaX = rt.sizeDelta.x;
             r.FitterSizeDeltaY = rt.sizeDelta.y;
+            MedirFases(r);
             return r;
+        }
+
+        private static RectTransform Crear(string nombre, GameObject? padre,
+            float ancho, float alto, float x = 0f, float y = 0f)
+        {
+            var go = new GameObject(nombre);
+            if (padre != null) go.transform.SetParent(padre.transform);
+            var rt = go.GetComponent<RectTransform>() ?? go.AddComponent<RectTransform>();
+            rt.sizeDelta = new Vector2(ancho, alto);
+            rt.anchoredPosition = new Vector2(x, y);
+            return rt;
+        }
+
+        /// <summary>
+        /// Fases por eje con centinelas: cada grupo corre una sola
+        /// fase y el eje contrario tiene que quedar en su centinela;
+        /// después corre la otra fase y el primer eje no se mueve.
+        /// El anidado Grid→Horizontal solo da el alto del nieto si la
+        /// fase vertical corre top-down: el Grid asigna sizeDelta.y=80
+        /// al grupo hijo y este, después, reparte ese alto a su hijo;
+        /// bottom-up repartiría el alto viejo (10).
+        /// </summary>
+        private static void MedirFases(Resultado r)
+        {
+            // Vertical 200x200 spacing 10, hijos 50x20 y 50x30 con
+            // centinelas y=9/13: la fase horizontal coloca x=100
+            // (ancho controlado 200) sin tocar y ni sizeDelta.y.
+            var padreV = Crear("FaseVerticalPadre", null, 200f, 200f);
+            var grupoV = padreV.gameObject.AddComponent<VerticalLayoutGroup>();
+            grupoV.spacing = 10f;
+            var v0 = Crear("V0", padreV.gameObject, 50f, 20f, 7f, 9f);
+            var v1 = Crear("V1", padreV.gameObject, 50f, 30f, 11f, 13f);
+            grupoV.SetLayoutHorizontal();
+            r.VertXTrasH = v0.anchoredPosition.x;
+            r.VertYTrasH = v0.anchoredPosition.y;
+            r.VertSizeYTrasH = v0.sizeDelta.y;
+            grupoV.SetLayoutVertical();
+            r.VertXTrasV = v0.anchoredPosition.x;
+            r.VertYTrasV = v0.anchoredPosition.y;
+            r.VertHijo1YTrasV = v1.anchoredPosition.y;
+
+            // Horizontal 200x100, hijo 50x20 centinela x=7: la fase
+            // vertical reparte el alto 100 (y=50) sin tocar x ni
+            // sizeDelta.x; la horizontal coloca x=25 sin mover y.
+            var padreH = Crear("FaseHorizontalPadre", null, 200f, 100f);
+            var grupoH = padreH.gameObject.AddComponent<HorizontalLayoutGroup>();
+            var h0 = Crear("FH0", padreH.gameObject, 50f, 20f, 7f, 9f);
+            grupoH.SetLayoutVertical();
+            r.HorizXTrasV = h0.anchoredPosition.x;
+            r.HorizYTrasV = h0.anchoredPosition.y;
+            r.HorizSizeXTrasV = h0.sizeDelta.x;
+            grupoH.SetLayoutHorizontal();
+            r.HorizXTrasH = h0.anchoredPosition.x;
+            r.HorizYTrasH = h0.anchoredPosition.y;
+
+            // Grid 200x200, celda 40x30, spacing 10/5, 2 columnas,
+            // 3 hijos 10x10 centinela y=9: la fase horizontal coloca
+            // x=20/70/20 sin tocar y ni sizeDelta.y; la vertical
+            // coloca y=185/185/150 sin mover x.
+            var padreG = Crear("FaseGridPadre", null, 200f, 200f);
+            var grupoG = padreG.gameObject.AddComponent<GridLayoutGroup>();
+            grupoG.cellSize = new Vector2(40f, 30f);
+            grupoG.spacing = new Vector2(10f, 5f);
+            grupoG.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            grupoG.constraintCount = 2;
+            var g0 = Crear("G0", padreG.gameObject, 10f, 10f, 7f, 9f);
+            var g1 = Crear("G1", padreG.gameObject, 10f, 10f, 7f, 9f);
+            var g2 = Crear("G2", padreG.gameObject, 10f, 10f, 7f, 9f);
+            grupoG.SetLayoutHorizontal();
+            r.GridXTrasH = g1.anchoredPosition.x;
+            r.GridYTrasH = g1.anchoredPosition.y;
+            r.GridSizeYTrasH = g1.sizeDelta.y;
+            grupoG.SetLayoutVertical();
+            r.GridXTrasV = g2.anchoredPosition.x;
+            r.GridHijo2YTrasV = g2.anchoredPosition.y;
+            _ = g0;
+
+            // Anidado top-down: Grid 200x200 celda 100x80 1 columna,
+            // grupo horizontal hijo de alto viejo 10 con un hijo
+            // 50x20. Reconstrucción completa: el nieto queda con el
+            // alto nuevo 80 centrado (y=40), no con el viejo.
+            var raiz = Crear("AnidadoRaiz", null, 200f, 200f);
+            var grid = raiz.gameObject.AddComponent<GridLayoutGroup>();
+            grid.cellSize = new Vector2(100f, 80f);
+            grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            grid.constraintCount = 1;
+            var inner = Crear("AnidadoInner", raiz.gameObject, 100f, 10f);
+            inner.gameObject.AddComponent<HorizontalLayoutGroup>();
+            var nieto = Crear("AnidadoNieto", inner.gameObject, 50f, 20f);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(raiz);
+            r.AnidadoInnerSizeY = inner.sizeDelta.y;
+            r.AnidadoInnerY = inner.anchoredPosition.y;
+            r.AnidadoNietoX = nieto.anchoredPosition.x;
+            r.AnidadoNietoY = nieto.anchoredPosition.y;
+            r.AnidadoNietoSizeY = nieto.sizeDelta.y;
+
+            // ContentSizeFitter solo vertical sobre grupo vertical
+            // 90x10 spacing 10 con hijos 50x20 y 50x30: el alto pasa
+            // a 60 y el ancho queda en 90.
+            var padreF = Crear("FitterVerticalPadre", null, 90f, 10f);
+            var grupoF = padreF.gameObject.AddComponent<VerticalLayoutGroup>();
+            grupoF.spacing = 10f;
+            Crear("FV0", padreF.gameObject, 50f, 20f);
+            Crear("FV1", padreF.gameObject, 50f, 30f);
+            var fitterV = padreF.gameObject.AddComponent<ContentSizeFitter>();
+            fitterV.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            LayoutRebuilder.ForceRebuildLayoutImmediate(padreF);
+            r.FitterVerticalSizeX = padreF.sizeDelta.x;
+            r.FitterVerticalSizeY = padreF.sizeDelta.y;
+
+            // AspectRatioFitter: ancho controla alto (80x10, ratio 2
+            // -> 80x40) y alto controla ancho (10x60 -> 120x60).
+            var aspectoA = Crear("AspectoAncho", null, 80f, 10f);
+            var fitterA = aspectoA.gameObject.AddComponent<AspectRatioFitter>();
+            fitterA.aspectMode = AspectRatioFitter.AspectMode.WidthControlsHeight;
+            fitterA.aspectRatio = 2f;
+            LayoutRebuilder.ForceRebuildLayoutImmediate(aspectoA);
+            r.AspectoAnchoX = aspectoA.sizeDelta.x;
+            r.AspectoAnchoY = aspectoA.sizeDelta.y;
+            var aspectoB = Crear("AspectoAlto", null, 10f, 60f);
+            var fitterB = aspectoB.gameObject.AddComponent<AspectRatioFitter>();
+            fitterB.aspectMode = AspectRatioFitter.AspectMode.HeightControlsWidth;
+            fitterB.aspectRatio = 2f;
+            LayoutRebuilder.ForceRebuildLayoutImmediate(aspectoB);
+            r.AspectoAltoX = aspectoB.sizeDelta.x;
+            r.AspectoAltoY = aspectoB.sizeDelta.y;
         }
     }
 }

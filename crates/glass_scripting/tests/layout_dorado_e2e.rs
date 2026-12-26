@@ -12,6 +12,16 @@
 //!   vez y hijo0 sigue en x=25.
 //! - ContentSizeFitter PreferredSize horizontal: el padre queda
 //!   en sizeDelta 110x100 (2 hijos en layout de 50 + spacing 10).
+//! - Fases por eje con centinelas: Vertical, Horizontal y Grid
+//!   corren una fase y el eje contrario queda en su centinela;
+//!   corre la otra y el primer eje no se mueve.
+//! - Anidado Grid→Horizontal: el nieto recibe el alto nuevo que
+//!   el Grid asigna a su padre en la fase vertical (80, y=40);
+//!   si esa fase corriera bottom-up repartiría el alto viejo
+//!   (10, y=5) y este dorado fallaría.
+//! - ContentSizeFitter solo vertical (90x60, ancho intacto) y
+//!   AspectRatioFitter en WidthControlsHeight (80x40) y
+//!   HeightControlsWidth (120x60).
 //!
 //! La sonda se llama dos veces y ambas deben dar los mismos
 //! dorados: cada medición reconstruye el escenario limpio, así
@@ -140,11 +150,11 @@ fn asertar_dorados(v: &serde_json::Value) {
         "hijo1 ignoreLayout sin tocar: {v}"
     );
     assert_eq!(numero(v, "hijo2_x"), 85.0, "hijo2 tras spacing: {v}");
-    // y medido y presente en el JSON (sin dorado fijado: depende
-    // de la alineación vertical del grupo, no de este escenario).
-    let _ = numero(v, "hijo0_y");
-    let _ = numero(v, "hijo1_y");
-    let _ = numero(v, "hijo2_y");
+    // La fase vertical reparte el alto del padre (100) a los hijos
+    // en layout: y=50 centrado; el ignoreLayout queda en 0.
+    assert_eq!(numero(v, "hijo0_y"), 50.0, "hijo0 alto repartido: {v}");
+    assert_eq!(numero(v, "hijo1_y"), 0.0, "hijo1 ignoreLayout sin tocar: {v}");
+    assert_eq!(numero(v, "hijo2_y"), 50.0, "hijo2 alto repartido: {v}");
     assert_eq!(
         conteo(v, "cola_misma_raiz_delta"),
         1,
@@ -175,6 +185,96 @@ fn asertar_dorados(v: &serde_json::Value) {
         100.0,
         "fitter solo horizontal: el alto no cambia: {v}"
     );
+    // Aislamiento de fase, Vertical: la horizontal coloca x=100
+    // (ancho controlado 200) sin tocar el centinela y=9 ni
+    // sizeDelta.y=20; la vertical coloca y=190/155 sin mover x.
+    assert_eq!(numero(v, "vert_x_tras_h"), 100.0, "vertical fase H x: {v}");
+    assert_eq!(numero(v, "vert_y_tras_h"), 9.0, "vertical fase H no toca y: {v}");
+    assert_eq!(
+        numero(v, "vert_size_y_tras_h"),
+        20.0,
+        "vertical fase H no toca sizeDelta.y: {v}"
+    );
+    assert_eq!(numero(v, "vert_x_tras_v"), 100.0, "vertical fase V no mueve x: {v}");
+    assert_eq!(numero(v, "vert_y_tras_v"), 190.0, "vertical fase V hijo0 y: {v}");
+    assert_eq!(
+        numero(v, "vert_hijo1_y_tras_v"),
+        155.0,
+        "vertical fase V hijo1 tras spacing: {v}"
+    );
+    // Aislamiento de fase, Horizontal: la vertical reparte el alto
+    // 100 (y=50) sin tocar el centinela x=7 ni sizeDelta.x=50; la
+    // horizontal coloca x=25 sin mover y.
+    assert_eq!(numero(v, "horiz_x_tras_v"), 7.0, "horizontal fase V no toca x: {v}");
+    assert_eq!(numero(v, "horiz_y_tras_v"), 50.0, "horizontal fase V y: {v}");
+    assert_eq!(
+        numero(v, "horiz_size_x_tras_v"),
+        50.0,
+        "horizontal fase V no toca sizeDelta.x: {v}"
+    );
+    assert_eq!(numero(v, "horiz_x_tras_h"), 25.0, "horizontal fase H x: {v}");
+    assert_eq!(numero(v, "horiz_y_tras_h"), 50.0, "horizontal fase H no mueve y: {v}");
+    // Aislamiento de fase, Grid celda 40x30 spacing 10/5 2 columnas:
+    // la horizontal coloca hijo1 x=70 sin tocar centinela y=9 ni
+    // sizeDelta.y=10; la vertical coloca hijo2 y=150 (segunda fila)
+    // sin mover su x=20.
+    assert_eq!(numero(v, "grid_x_tras_h"), 70.0, "grid fase H hijo1 x: {v}");
+    assert_eq!(numero(v, "grid_y_tras_h"), 9.0, "grid fase H no toca y: {v}");
+    assert_eq!(
+        numero(v, "grid_size_y_tras_h"),
+        10.0,
+        "grid fase H no toca sizeDelta.y: {v}"
+    );
+    assert_eq!(numero(v, "grid_x_tras_v"), 20.0, "grid fase V no mueve x: {v}");
+    assert_eq!(
+        numero(v, "grid_hijo2_y_tras_v"),
+        150.0,
+        "grid fase V hijo2 segunda fila: {v}"
+    );
+    // Anidado top-down: el Grid asigna al grupo hijo sizeDelta.y=80
+    // e y=160 en la fase vertical y el grupo reparte después ese
+    // alto al nieto (sizeDelta.y=80, y=40, x=25 de la fase H).
+    // Bottom-up daría nieto 10/y=5.
+    assert_eq!(
+        numero(v, "anidado_inner_size_y"),
+        80.0,
+        "grid asigna alto al grupo hijo: {v}"
+    );
+    assert_eq!(numero(v, "anidado_inner_y"), 160.0, "grupo hijo y: {v}");
+    assert_eq!(numero(v, "anidado_nieto_x"), 25.0, "nieto x fase H: {v}");
+    assert_eq!(
+        numero(v, "anidado_nieto_y"),
+        40.0,
+        "nieto y con alto nuevo (top-down): {v}"
+    );
+    assert_eq!(
+        numero(v, "anidado_nieto_size_y"),
+        80.0,
+        "nieto sizeDelta.y con alto nuevo (top-down): {v}"
+    );
+    // Fitters por eje.
+    assert_eq!(
+        numero(v, "fitter_vertical_size_x"),
+        90.0,
+        "fitter solo vertical: el ancho no cambia: {v}"
+    );
+    assert_eq!(
+        numero(v, "fitter_vertical_size_y"),
+        60.0,
+        "fitter vertical PreferredSize: 20+10+30: {v}"
+    );
+    assert_eq!(numero(v, "aspecto_ancho_x"), 80.0, "aspecto ancho intacto: {v}");
+    assert_eq!(
+        numero(v, "aspecto_ancho_y"),
+        40.0,
+        "WidthControlsHeight ratio 2: 80/2: {v}"
+    );
+    assert_eq!(
+        numero(v, "aspecto_alto_x"),
+        120.0,
+        "HeightControlsWidth ratio 2: 60*2: {v}"
+    );
+    assert_eq!(numero(v, "aspecto_alto_y"), 60.0, "aspecto alto intacto: {v}");
 }
 
 #[test]
