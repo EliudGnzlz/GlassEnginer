@@ -91,10 +91,10 @@ namespace UnityEngine.UI
         }
         protected Rect RectPropio => transform is RectTransform rt ? rt.rect : new Rect(0, 0, 0, 0);
 
-        public virtual float minWidth => 0f;
+        public virtual float minWidth => preferredWidth;
         public virtual float preferredWidth => 0f;
         public virtual float flexibleWidth => 0f;
-        public virtual float minHeight => 0f;
+        public virtual float minHeight => preferredHeight;
         public virtual float preferredHeight => 0f;
         public virtual float flexibleHeight => 0f;
         public virtual int layoutPriority => 0;
