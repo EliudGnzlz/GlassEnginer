@@ -33,10 +33,12 @@ namespace UnityEngine.UI
 
         private static void Reconstruir(RectTransform raiz)
         {
-            foreach (var c in raiz.gameObject.GetComponentsInChildren<ILayoutController>())
-                c.SetLayoutHorizontal();
-            foreach (var c in raiz.gameObject.GetComponentsInChildren<ILayoutController>())
-                c.SetLayoutVertical();
+            var controladores = new System.Collections.Generic.List<ILayoutController>();
+            controladores.AddRange(raiz.gameObject.GetComponentsInChildren<LayoutGroup>());
+            controladores.AddRange(raiz.gameObject.GetComponentsInChildren<ContentSizeFitter>());
+            controladores.AddRange(raiz.gameObject.GetComponentsInChildren<AspectRatioFitter>());
+            foreach (var c in controladores) c.SetLayoutHorizontal();
+            foreach (var c in controladores) c.SetLayoutVertical();
         }
     }
 
