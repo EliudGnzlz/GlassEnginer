@@ -54,6 +54,7 @@ namespace UnityEngine.UI
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<LayoutGroup>());
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<ContentSizeFitter>());
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<AspectRatioFitter>());
+            foreach (var c in raiz.gameObject.GetComponentsInChildren<Component>()) if (c is ILayoutController u && !controladores.Contains(u)) controladores.Add(u);
             controladores.Sort((a, b) => Profundidad(a).CompareTo(Profundidad(b)));
             // Unity: horizontal bottom-up, vertical top-down.
             for (int i = controladores.Count - 1; i >= 0; i--) controladores[i].SetLayoutHorizontal();
