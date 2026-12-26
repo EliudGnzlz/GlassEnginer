@@ -226,7 +226,7 @@ public static class RuntimeBridge
     /// <summary>Generación de escena vigente (ver _generacionActual).</summary>
     internal static ulong GeneracionActual => _generacionActual;
 
-    private static void EntrarTeardown() => _profundidadTeardown++;
+    private static void EntrarTeardown() { _profundidadTeardown++; UnityEngine.UI.LayoutRebuilder.LimpiarCola(); }
 
     private static void SalirTeardown()
     {

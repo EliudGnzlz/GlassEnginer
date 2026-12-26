@@ -9,6 +9,7 @@ namespace GlassEngine.Core.Scripts
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         public static void Correr()
         {
+            if (System.Environment.GetEnvironmentVariable("GLASS_LAYOUT_DORADO") != "1") return;
             try { CorrerInterno(); } catch (System.Exception e) { Debug.Log("[LayoutDorado] STACK " + e); }
         }
         private static void CorrerInterno()
