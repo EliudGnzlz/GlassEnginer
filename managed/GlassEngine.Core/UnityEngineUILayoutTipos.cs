@@ -29,7 +29,7 @@ namespace UnityEngine.UI
             Cola.Add(raiz);
         }
 
-        internal static void LimpiarCola() => Cola.Clear();
+        internal static void LimpiarCola() { Cola.RemoveWhere(r => !Object.IsDontDestroyOnLoad(r)); }
 
         internal static void ProcesarCola()
         {
