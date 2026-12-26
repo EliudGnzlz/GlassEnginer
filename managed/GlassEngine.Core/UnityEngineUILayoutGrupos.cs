@@ -129,7 +129,7 @@ namespace UnityEngine.UI
             }
         }
         public override void SetLayoutHorizontal() => Colocar(true);
-        public override void SetLayoutVertical() => Colocar(true);
+        public override void SetLayoutVertical() { }
 
         private void Colocar(bool _)
         {
@@ -165,7 +165,7 @@ namespace UnityEngine.UI
             }
         }
         public override void SetLayoutHorizontal() => Colocar();
-        public override void SetLayoutVertical() => Colocar();
+        public override void SetLayoutVertical() { }
 
         private void Colocar()
         {
@@ -225,7 +225,7 @@ namespace UnityEngine.UI
             + System.Math.Max(1, (Hijos().Count + System.Math.Max(1, constraintCount) - 1) / System.Math.Max(1, constraintCount)) * cellSize.y
             + System.Math.Max(0, (Hijos().Count + System.Math.Max(1, constraintCount) - 1) / System.Math.Max(1, constraintCount) - 1) * spacing.y;
         public override void SetLayoutHorizontal() => Colocar();
-        public override void SetLayoutVertical() => Colocar();
+        public override void SetLayoutVertical() { }
 
         private void Colocar()
         {
