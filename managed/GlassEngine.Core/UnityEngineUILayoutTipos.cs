@@ -3,7 +3,7 @@ namespace UnityEngine.UI
     /// <summary>Reconstrucción de layout de Unity (respaldo v1).</summary>
     public static class LayoutRebuilder
     {
-        public static int Reconstrucciones { get; private set; }
+        internal static int Reconstrucciones { get; private set; }
         private static readonly System.Collections.Generic.HashSet<RectTransform> Cola =
             new System.Collections.Generic.HashSet<RectTransform>();
 
@@ -28,14 +28,14 @@ namespace UnityEngine.UI
             Cola.Add(raiz);
         }
 
-        public static void LimpiarCola() => Cola.Clear();
+        internal static void LimpiarCola() => Cola.Clear();
 
         internal static void ProcesarCola()
         {
             if (Cola.Count == 0) return;
             var pendientes = new System.Collections.Generic.List<RectTransform>(Cola);
             Cola.Clear();
-            foreach (var raiz in pendientes) Reconstruir(raiz);
+            foreach (var raiz in pendientes) { try { Reconstruir(raiz); } catch { Cola.Add(raiz); throw; } }
         }
 
         private static void Reconstruir(RectTransform raiz)
