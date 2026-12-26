@@ -9,6 +9,10 @@ namespace GlassEngine.Core.Scripts
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         public static void Correr()
         {
+            try { CorrerInterno(); } catch (System.Exception e) { Debug.Log("[LayoutDorado] STACK " + e); }
+        }
+        private static void CorrerInterno()
+        {
             var padre = new GameObject("LayoutDoradoPadre");
             var rt = padre.GetComponent<RectTransform>() ?? padre.AddComponent<RectTransform>();
             rt.sizeDelta = new Vector2(200f, 100f);
@@ -27,7 +31,7 @@ namespace GlassEngine.Core.Scripts
             LayoutRebuilder.ForceRebuildLayoutImmediate(rt);
             for (int i = 0; i < 3; i++)
             {
-                var h = padre.transform.GetChild(i) as RectTransform;
+                var h = padre.transform.GetChild(i).gameObject.GetComponent<RectTransform>();
                 Debug.Log($"[LayoutDorado] hijo{i} x={h.anchoredPosition.x} y={h.anchoredPosition.y}");
             }
             Debug.Log("[LayoutDorado] FIN");
