@@ -668,6 +668,15 @@ type InitFogBridgeFn = unsafe extern "system" fn(
 type InitDontDestroyOnLoadBridgeFn = unsafe extern "system" fn(
     *const c_void, // entity_dont_destroy_on_load
 );
+/// Puente de CONSULTA DontDestroyOnLoad (puente Canvas/DDOL):
+/// entrega a C# el callback para saber si una entidad es
+/// superviviente (`Object.IsDontDestroyOnLoad`, raíz o subárbol de
+/// raíz marcada). Export NUEVO y separado del de marcado: tocar
+/// `InitDontDestroyOnLoadBridge` rompería los ensamblados que ya
+/// importan su único puntero posicional.
+type InitDontDestroyOnLoadQueryBridgeFn = unsafe extern "system" fn(
+    *const c_void, // entity_is_dont_destroy_on_load
+);
 /// Puente de entidad vacía (paquete 4): entrega a C# el callback para
 /// crear una entidad vacía en la escena viva
 /// (`RuntimeBridge.CreateEmptyEntity`, el `new GameObject()` de
@@ -762,6 +771,26 @@ pub struct PointerEventFfi {
 /// llamada por frame para todos los scripts; el gestionado itera
 /// sus instancias y trabaja sobre la caché de transforms del frame.
 type TickAllScriptsFn = unsafe extern "system" fn(f32);
+/// CanvasUpdatePhase(en_juego) -> i32: fase Canvas general del
+/// motor (puente Canvas/DDOL), espejo de `Canvas.willRenderCanvases`
+/// + `CanvasUpdateRegistry` de Unity. La app la llama UNA vez por
+/// frame pintado, tras Update/LateUpdate y antes de construir los
+/// lotes UI/render, también en Edit (sin tick de scripts de
+/// usuario) y en pausa. `en_juego` = 1 en Play/standalone, 0 en
+/// Edit: solo informa a los contadores/sonda, la fase corre igual.
+/// Devuelve cuántos elementos sucios reconstruyó o -1 ante error
+/// interno ya logueado. Export opcional: una fachada anterior no
+/// lo exporta y el flush sigue donde estaba (dentro del tick Play
+/// de esa fachada), declarado al inicializar.
+type CanvasUpdatePhaseFn = unsafe extern "system" fn(i32) -> i32;
+/// CanvasDdolProbe(acción, raíz, hijo, suelta, búfer, capacidad)
+/// -> i32: JSON de la sonda E2E del puente Canvas/DDOL (fase en
+/// Edit sin Play, drenaje medido, consulta DDOL por
+/// raíz/subárbol). Acciones idempotentes (el protocolo de búfer
+/// invoca dos veces): 0 preparar, 1 leer, 2 marcar raíz y leer,
+/// 3 limpiar y leer. Solo responde con GLASS_CANVAS_DDOL_PROBE=1
+/// en el entorno; sin él devuelve error. Opcional.
+type CanvasDdolProbeFn = unsafe extern "system" fn(i32, u64, u64, u64, *mut u8, i32) -> i32;
 /// Copia C del impacto para el export managed (punto, normal, impulso,
 /// velocidad relativa). Se pasa por puntero: la firma con 10 floats
 /// sueltos supera la aridad que netcorehost resuelve como FnPtr.
@@ -960,6 +989,12 @@ pub struct ScriptHost {
     /// Si existe, `update_all` hace UNA llamada gestionada por
     /// frame en lugar de una por instancia activa.
     tick_all_fn: Option<TickAllScriptsFn>,
+    /// Opcional (puente Canvas/DDOL): fase Canvas pre-render que
+    /// corre también en Edit. Sin export, no hay fase separada y
+    /// el flush de la fachada vieja sigue en su tick Play.
+    canvas_update_phase_fn: Option<CanvasUpdatePhaseFn>,
+    /// Opcional (puente Canvas/DDOL): sonda E2E gated por entorno.
+    canvas_ddol_probe_fn: Option<CanvasDdolProbeFn>,
     contact_event_fn: Option<DispatchContactEventFn>,
     anim_event_fn: Option<DispatchAnimEventFn>,
     state_event_fn: Option<DispatchStateEventFn>,
@@ -1080,6 +1115,8 @@ impl ScriptHost {
             invoke_click_fn: None,
             dispatch_pointer_event_fn: None,
             tick_all_fn: None,
+            canvas_update_phase_fn: None,
+            canvas_ddol_probe_fn: None,
             contact_event_fn: None,
             anim_event_fn: None,
             state_event_fn: None,
@@ -2126,6 +2163,34 @@ impl ScriptHost {
             );
         }
 
+        // Puente de consulta DontDestroyOnLoad: opcional e
+        // independiente del de marcado, como los demás. Un
+        // ensamblado anterior no exporta
+        // `InitDontDestroyOnLoadQueryBridge`; el motor arranca
+        // igual y `Object.IsDontDestroyOnLoad` devolverá false
+        // (fallback declarado: sin consulta no se inventa
+        // supervivencia; quien purga colas debe tratar ese false
+        // como «desconocido» si necesita conservar supervivientes
+        // con una DLL vieja).
+        if let Ok(init_ddl_query_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitDontDestroyOnLoadQueryBridgeFn>(
+                bridge_type,
+                pdcstr!("InitDontDestroyOnLoadQueryBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# DontDestroyOnLoadQuery FFI...");
+            unsafe {
+                init_ddl_query_fn(
+                    crate::bindings::entity_is_dont_destroy_on_load as *const c_void,
+                );
+            }
+        } else {
+            log::warn!(
+                "Object.IsDontDestroyOnLoad no estara disponible: el ensamblado managed \
+                 no exporta InitDontDestroyOnLoadQueryBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
         // Puente de entidad vacía (paquete 4): opcional e
         // independiente, como los demás. Un ensamblado anterior no
         // exporta `InitCreateEmptyEntityBridge`; el motor arranca
@@ -2662,6 +2727,31 @@ impl ScriptHost {
             )
             .ok()
             .map(|f| *f);
+        // Fase Canvas pre-render (puente Canvas/DDOL): resolución
+        // tolerante. Una fachada anterior no exporta
+        // CanvasUpdatePhase y el flush de gráficos sucios sigue
+        // dentro de su tick Play (sin fase en Edit), declarado
+        // aquí; con la fachada nueva el tick ya no hace flush y
+        // esta fase es el único drenaje, en Edit y en Play.
+        let canvas_update_phase_fn = loader
+            .get_function_with_unmanaged_callers_only::<CanvasUpdatePhaseFn>(
+                bridge_type,
+                pdcstr!("CanvasUpdatePhase"),
+            )
+            .ok();
+        if canvas_update_phase_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta CanvasUpdatePhase: sin fase Canvas en Edit; el flush UI sigue en el tick Play de la fachada (fallback declarado)."
+            );
+        }
+        self.canvas_update_phase_fn = canvas_update_phase_fn.map(|f| *f);
+        self.canvas_ddol_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<CanvasDdolProbeFn>(
+                bridge_type,
+                pdcstr!("CanvasDdolProbe"),
+            )
+            .ok()
+            .map(|f| *f);
         // Domain reload equivalente (frente 3): resolución tolerante
         // — una fachada anterior no lo exporta y los estáticos de
         // usuario sobreviven entre Play y Play, declarado aquí.
@@ -3086,6 +3176,46 @@ impl ScriptHost {
                 }
             }
         }
+    }
+
+    /// Fase Canvas general pre-render (puente Canvas/DDOL),
+    /// espejo de `Canvas.willRenderCanvases` +
+    /// `CanvasUpdateRegistry` de Unity: la app la llama UNA vez
+    /// por frame pintado, tras Update/LateUpdate (y física/
+    /// animación del frame) y antes de construir los lotes UI y
+    /// renderizar. Corre también en Edit —sin tick de scripts de
+    /// usuario— y en pausa, porque la vista se sigue pintando;
+    /// `en_juego` solo distingue Play/standalone de Edit para los
+    /// contadores de la fachada. Devuelve cuántos elementos
+    /// sucios reconstruyó la fachada, o `None` si no exporta la
+    /// fase (fachada anterior: su flush sigue en el tick Play,
+    /// fallback declarado al inicializar) o si devolvió error.
+    pub fn canvas_update_phase(&self, en_juego: bool) -> Option<i32> {
+        let f = self.canvas_update_phase_fn?;
+        let reconstruidos = unsafe { f(i32::from(en_juego)) };
+        if reconstruidos < 0 {
+            None
+        } else {
+            Some(reconstruidos)
+        }
+    }
+
+    /// JSON de la sonda E2E del puente Canvas/DDOL (conteos
+    /// medidos en C#: fase en Edit, drenaje, consulta DDOL).
+    /// `accion`: 0 preparar, 1 leer, 2 marcar raíz y leer,
+    /// 3 limpiar y leer (idempotentes: el protocolo de búfer
+    /// invoca el export dos veces). `None` sin export o sin
+    /// GLASS_CANVAS_DDOL_PROBE=1 (la sonda está gated y no
+    /// responde en uso normal).
+    pub fn canvas_ddol_probe(
+        &mut self,
+        accion: i32,
+        raiz: u64,
+        hijo: u64,
+        suelta: u64,
+    ) -> Option<String> {
+        let f = self.canvas_ddol_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(accion, raiz, hijo, suelta, buf, cap) })
     }
 
     /// Entrega un evento de contacto a los scripts de UNA entidad (la

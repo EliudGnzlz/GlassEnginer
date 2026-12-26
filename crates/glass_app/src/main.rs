@@ -3738,6 +3738,19 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    /// Consulta DontDestroyOnLoad (`Object.IsDontDestroyOnLoad`):
+    /// true si la entidad o un ancestro lleva la marca —el cierre
+    /// que `repartir_cambio_escena` conserva—, false si existe sin
+    /// marca y None si no existe. Sin registro paralelo: lee la
+    /// escena viva, así que tras el cambio de escena el
+    /// superviviente sigue respondiendo true, el no superviviente
+    /// ya no existe (None) y tras Stop la foto autorada restaurada
+    /// responde lo que traía autorado (sin marca de Play).
+    fn is_dont_destroy_on_load(&self, entity_id: u64) -> Option<bool> {
+        let state = self.scene_state.lock().ok()?;
+        glass_core::scenes::es_dont_destroy_on_load(&state.entities, entity_id)
+    }
+
     /// Clonación en tiempo de juego (PS-3, `Object.Instantiate`): la
     /// entidad y todo su subárbol se duplican con
     /// `SceneState::duplicate_entity` (la raíz copia nace como hermana
@@ -15577,6 +15590,23 @@ for name in wanted {
             glass_core::animator_stats::record_state_event(*entidad, cambio);
             self.script_host
                 .dispatch_state_event(*entidad, &cambio.state, cambio.entered);
+        }
+        // Fase Canvas general pre-render (puente Canvas/DDOL),
+        // espejo de Canvas.willRenderCanvases + CanvasUpdateRegistry
+        // de Unity: UNA vez por frame pintado, tras el tick de
+        // scripts (Update/LateUpdate), la física y la animación, y
+        // antes de resolver el fallback de canvas, construir los
+        // lotes UI y renderizar. Corre también en Edit —sin tick de
+        // scripts de usuario; los [ExecuteAlways] tickan tras
+        // presentar y lo que ensucien se drena aquí en el frame
+        // siguiente, antes de pintar— y en pausa. Es el único
+        // flush UI del frame: el tick Play ya no reconstruye
+        // gráficos sucios, así que no hay doble drenaje en Play.
+        // Sin fachada que exporte la fase (DLL anterior) no se
+        // llama nada y el flush viejo sigue en su tick Play
+        // (fallback declarado al inicializar el host).
+        if self.script_host.is_initialized {
+            let _ = self.script_host.canvas_update_phase(jugando);
         }
         // P4 (V7): resolución ÚNICA del fallback D1 por frame (peces
         // Opus2-B2): el llamador es el dueño único de `avisar_fallback`

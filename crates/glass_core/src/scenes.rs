@@ -433,6 +433,47 @@ pub fn short_scene_name(asset_key: &str) -> String {
     stem.to_string()
 }
 
+/// Consulta DontDestroyOnLoad de una entidad viva: `Some(true)` si
+/// ella o cualquier ancestro lleva la marca (en Unity el DDOL aplica
+/// a la raíz y preserva todo su subárbol, así que un hijo de una
+/// raíz marcada ES superviviente aunque su propio flag esté a
+/// false), `Some(false)` si existe y ningún ancestro está marcado,
+/// y `None` si la entidad no existe en la lista. Es exactamente el
+/// cierre que `repartir_cambio_escena` conserva al cambiar de
+/// escena (marcadas + descendientes), leído en sentido inverso
+/// subiendo por `parent`: quien purga colas por cambio de escena o
+/// Stop puede preguntar por cualquier nodo sin reconstruir el
+/// cierre entero. Un ciclo de padres corrupto no cuelga la
+/// consulta: cada id se visita una sola vez y, si el ciclo no
+/// contiene marca, responde `Some(false)`. Un `parent` que apunta a
+/// una entidad ausente corta la subida (el subárbol superviviente
+/// desprendido de su padre no superviviente ya nace con
+/// `parent = None`; un padre ausente sin marca propia no inventa
+/// supervivencia).
+pub fn es_dont_destroy_on_load(
+    entidades: &[crate::scene::EntityData],
+    entity_id: u64,
+) -> Option<bool> {
+    use std::collections::{HashMap, HashSet};
+
+    let por_id: HashMap<u64, &crate::scene::EntityData> =
+        entidades.iter().map(|e| (e.id, e)).collect();
+    let mut actual = por_id.get(&entity_id)?;
+    let mut visitados: HashSet<u64> = HashSet::new();
+    loop {
+        if actual.dont_destroy_on_load {
+            return Some(true);
+        }
+        if !visitados.insert(actual.id) {
+            return Some(false);
+        }
+        match actual.parent.and_then(|padre| por_id.get(&padre)) {
+            Some(padre) => actual = padre,
+            None => return Some(false),
+        }
+    }
+}
+
 /// Reparte un cambio de escena entre lo que llega y lo que se queda
 /// (DontDestroyOnLoad de Unity).
 ///
@@ -772,6 +813,37 @@ mod tests {
         assert!(supervivientes.is_empty());
         assert_eq!(nuevas.len(), 1);
         assert_eq!(nuevas[0].id, 2, "la nueva conserva su id sin colisiones");
+    }
+
+    /// Consulta DDOL: la raíz marcada y todo su subárbol responden
+    /// true (aunque el hijo no lleve flag propio), el no marcado
+    /// false y el inexistente None. Un ciclo de padres sin marca no
+    /// cuelga ni inventa supervivencia.
+    #[test]
+    fn es_dont_destroy_on_load_por_raiz_y_subarbol() {
+        let mut raiz = crate::scene::EntityData::new(1, "Raiz".into(), vec![]);
+        raiz.dont_destroy_on_load = true;
+        raiz.children = vec![2];
+        let mut hijo = crate::scene::EntityData::new(2, "Hijo".into(), vec![]);
+        hijo.parent = Some(1);
+        hijo.children = vec![3];
+        let mut nieto = crate::scene::EntityData::new(3, "Nieto".into(), vec![]);
+        nieto.parent = Some(2);
+        let suelta = crate::scene::EntityData::new(4, "Suelta".into(), vec![]);
+        let entidades = vec![raiz, hijo, nieto, suelta];
+
+        assert_eq!(es_dont_destroy_on_load(&entidades, 1), Some(true));
+        assert_eq!(es_dont_destroy_on_load(&entidades, 2), Some(true), "hijo de raíz marcada");
+        assert_eq!(es_dont_destroy_on_load(&entidades, 3), Some(true), "nieto de raíz marcada");
+        assert_eq!(es_dont_destroy_on_load(&entidades, 4), Some(false));
+        assert_eq!(es_dont_destroy_on_load(&entidades, 999), None);
+
+        // Ciclo de padres corrupto sin marca: false, sin colgar.
+        let mut a = crate::scene::EntityData::new(10, "A".into(), vec![]);
+        a.parent = Some(11);
+        let mut b = crate::scene::EntityData::new(11, "B".into(), vec![]);
+        b.parent = Some(10);
+        assert_eq!(es_dont_destroy_on_load(&[a, b], 10), Some(false));
     }
 
     #[test]

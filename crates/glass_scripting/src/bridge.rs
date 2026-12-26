@@ -963,6 +963,17 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Consulta DontDestroyOnLoad de una entidad viva: `Some(true)`
+    /// si ella o un ancestro lleva la marca (el subárbol de una
+    /// raíz marcada sobrevive entero, como en Unity), `Some(false)`
+    /// si existe sin marca en su cadena y `None` si no existe. La
+    /// usa la fachada (`Object.IsDontDestroyOnLoad`) y quien purga
+    /// colas por cambio de escena/Stop sin borrar supervivientes.
+    /// Por defecto `None`: sin puente no se inventa supervivencia.
+    fn is_dont_destroy_on_load(&self, _entity_id: u64) -> Option<bool> {
+        None
+    }
+
     /// Clona una entidad viva con todo su subárbol (petición de
     /// `Object.Instantiate` desde C#): la raíz copia nace como hermana
     /// de la original, con los cuerpos físicos de las copias creados y
@@ -2506,6 +2517,17 @@ pub(crate) fn dont_destroy_on_load(entity_id: u64) -> bool {
         cell.dont_destroy_on_load(entity_id)
     } else {
         false
+    }
+}
+
+/// Consulta al motor si una entidad es superviviente
+/// DontDestroyOnLoad (ella o un ancestro marcado). `None` si no
+/// existe o no hay puente.
+pub(crate) fn is_dont_destroy_on_load(entity_id: u64) -> Option<bool> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.is_dont_destroy_on_load(entity_id)
+    } else {
+        None
     }
 }
 

@@ -2527,6 +2527,37 @@ namespace UnityEngine
                 }
             }
         }
+
+        /// <summary>
+        /// Consulta DontDestroyOnLoad: true si el objeto sobrevive
+        /// al cambio de escena, es decir, si su GameObject o
+        /// cualquier ancestro de su jerarquía lleva la marca de
+        /// <see cref="DontDestroyOnLoad"/> (en Unity el DDOL aplica
+        /// a la raíz y preserva todo su subárbol: un hijo de una
+        /// raíz marcada es superviviente aunque nadie lo marcara a
+        /// él). Acepta un GameObject o un Component, como
+        /// <see cref="DontDestroyOnLoad"/>. False para objetos sin
+        /// entidad del motor, destruidos o inexistentes, y también
+        /// si el puente de consulta no está conectado (motor o DLL
+        /// anteriores a este puente: fallback declarado, no se
+        /// inventa supervivencia). Tras el cambio de escena el
+        /// superviviente sigue respondiendo true y el no
+        /// superviviente ya no existe (false); tras Stop la escena
+        /// autorada restaurada responde sin la marca de Play. Es la
+        /// consulta general para purgar colas por cambio de
+        /// escena/Stop conservando supervivientes.
+        /// </summary>
+        public static bool IsDontDestroyOnLoad(Object? obj)
+        {
+            GameObject? go = obj switch
+            {
+                GameObject g => g,
+                Component c => c.gameObject,
+                _ => null,
+            };
+            if (go == null || go.EntityId == 0) return false;
+            return RuntimeBridge.IsDontDestroyOnLoad(go.EntityId);
+        }
     }
 
     /// <summary>
@@ -8053,6 +8084,63 @@ public static class DragDrop
     public class Canvas : Component
     {
         public RenderMode renderMode { get; set; } = RenderMode.ScreenSpaceOverlay;
+
+        /// <summary>
+        /// Evento de Unity: se dispara justo antes de renderizar
+        /// los Canvas, en la fase Canvas general del motor (tras
+        /// Update/LateUpdate, antes de pintar; también en Edit y
+        /// en pausa, porque la vista se sigue pintando). Es el
+        /// gancho general para drenar trabajo de UI/layout antes
+        /// del render sin depender del tick de scripts: lo que un
+        /// suscriptor ensucie o registre aquí se reconstruye en la
+        /// misma fase, justo después de este evento. Una excepción
+        /// de un suscriptor no impide los demás ni la fase.
+        /// </summary>
+        public static event Action? willRenderCanvases;
+
+        /// <summary>
+        /// Evento de Unity: como <see cref="willRenderCanvases"/>,
+        /// inmediatamente antes que él en la misma fase.
+        /// </summary>
+        public static event Action? preWillRenderCanvases;
+
+        /// <summary>
+        /// Fuerza la actualización de los Canvas ahora, como en
+        /// Unity: ejecuta la fase Canvas completa (eventos
+        /// pre-render + drenaje layout/gráfico) de inmediato, sin
+        /// esperar al siguiente frame pintado. Si ya hay una fase
+        /// en curso no re-entra (la pasada en curso drena lo
+        /// ensuciado).
+        /// </summary>
+        public static void ForceUpdateCanvases() =>
+            UI.CanvasUpdateRegistry.instance.EjecutarFaseCanvas(Application.isPlaying);
+
+        // Disparo con aislamiento por suscriptor: devuelve cuántos
+        // fallaron. Lo usa la fase Canvas del registro.
+        internal static int DispararWillRenderCanvases() =>
+            Disparar(willRenderCanvases, nameof(willRenderCanvases));
+
+        internal static int DispararPreWillRenderCanvases() =>
+            Disparar(preWillRenderCanvases, nameof(preWillRenderCanvases));
+
+        private static int Disparar(Action? evento, string nombre)
+        {
+            if (evento == null) return 0;
+            int fallos = 0;
+            foreach (Delegate suscriptor in evento.GetInvocationList())
+            {
+                try
+                {
+                    ((Action)suscriptor)();
+                }
+                catch (Exception ex)
+                {
+                    fallos++;
+                    Debug.LogError($"[Canvas.{nombre}] suscriptor falló: {ex.Message}");
+                }
+            }
+            return fallos;
+        }
 
 private Camera? _worldCamera;
 

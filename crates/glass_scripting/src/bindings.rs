@@ -2974,6 +2974,25 @@ pub unsafe extern "C" fn entity_dont_destroy_on_load(entity_id: u64) -> i32 {
     }
 }
 
+/// Callback invocado por C# (`Object.IsDontDestroyOnLoad`) para
+/// consultar si una entidad sobrevive al cambio de escena: ella o
+/// un ancestro marcado con DontDestroyOnLoad (el subárbol de la
+/// raíz marcada sobrevive entero, como en Unity). Devuelve 1 si es
+/// superviviente, 0 si existe sin marca en su cadena y
+/// `BRIDGE_ERR_NOT_FOUND` si no existe (o si no hay puente): el
+/// «no existe» no se confunde con el «no marcado» en el FFI,
+/// aunque la fachada responda false a ambos.
+/// # Safety
+/// No dereferencia punteros: recibe solo valores y opera sobre el
+/// estado del puente; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn entity_is_dont_destroy_on_load(entity_id: u64) -> i32 {
+    match crate::bridge::is_dont_destroy_on_load(entity_id) {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
 /// Callback invocado por C# (`RuntimeBridge.CloneEntity`, base de
 /// `Object.Instantiate`) para duplicar una entidad viva con todo su
 /// subárbol: cuerpos físicos de las copias y scripts encolados para
@@ -3729,7 +3748,17 @@ mod tests {
         }
 
         fn spawn_entity(&self, spec: &crate::bridge::SpawnSpec) -> Option<u64> {
-            if spec.parent_id != 0 && spec.parent_id != 7 {
+            // Padre válido: raíz (0), la entidad 7 del mundo de
+            // juguete o una entidad ya spawneada (jerarquía real
+            // para la consulta DDOL por subárbol).
+            if spec.parent_id != 0
+                && spec.parent_id != 7
+                && !self
+                    .spawns
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key(&spec.parent_id)
+            {
                 return None; // padre inexistente en este mundo de juguete
             }
             let mut next = self.next_spawn_id.lock().unwrap_or_else(|e| e.into_inner());
@@ -3759,6 +3788,32 @@ mod tests {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(entity_id);
             true
+        }
+
+        fn is_dont_destroy_on_load(&self, entity_id: u64) -> Option<bool> {
+            // Sube por `parent_id` del spec de spawn, como el motor
+            // sube por `parent`: marcada ella o un ancestro.
+            let spawns = self.spawns.lock().unwrap_or_else(|e| e.into_inner());
+            if !spawns.contains_key(&entity_id) {
+                return None;
+            }
+            let marcadas = self.marcadas.lock().unwrap_or_else(|e| e.into_inner());
+            let mut actual = entity_id;
+            let mut visitados = std::collections::HashSet::new();
+            loop {
+                if marcadas.contains(&actual) {
+                    return Some(true);
+                }
+                if !visitados.insert(actual) {
+                    return Some(false);
+                }
+                match spawns.get(&actual).map(|s| s.parent_id) {
+                    Some(padre) if padre != 0 && spawns.contains_key(&padre) => {
+                        actual = padre;
+                    }
+                    _ => return Some(false),
+                }
+            }
         }
 
         fn create_empty_entity(&self, name: &str) -> Option<u64> {
@@ -4098,16 +4153,36 @@ mod tests {
     }
 
     /// DontDestroyOnLoad por el FFI: marca una entidad viva (idempotente)
-    /// y rechaza la inexistente con el código de la casa.
+    /// y rechaza la inexistente con el código de la casa. La consulta
+    /// responde 1 en la raíz marcada y en su hijo sin flag propio
+    /// (subárbol superviviente), 0 en la no marcada y NOT_FOUND en
+    /// la inexistente.
     #[test]
     fn entity_dont_destroy_on_load_marca_y_rechaza() {
         let _g = install_fake();
 
         let id = unsafe { entity_spawn(&spec_valido()) };
         assert_ne!(id, 0, "el spawn debe crear la entidad");
+        let mut spec_hijo = spec_valido();
+        spec_hijo.parent_id = id;
+        let hijo = unsafe { entity_spawn(&spec_hijo) };
+        assert_ne!(hijo, 0, "el hijo debe nacer bajo la raíz");
+        let suelta = unsafe { entity_spawn(&spec_valido()) };
+        assert_ne!(suelta, 0);
+
+        assert_eq!(unsafe { entity_is_dont_destroy_on_load(id) }, 0, "sin marcar aún");
         assert_eq!(unsafe { entity_dont_destroy_on_load(id) }, BRIDGE_OK);
         assert_eq!(unsafe { entity_dont_destroy_on_load(id) }, BRIDGE_OK);
         assert_eq!(unsafe { entity_dont_destroy_on_load(999) }, BRIDGE_ERR_NOT_FOUND);
+
+        assert_eq!(unsafe { entity_is_dont_destroy_on_load(id) }, 1, "raíz marcada");
+        assert_eq!(unsafe { entity_is_dont_destroy_on_load(hijo) }, 1, "hijo de raíz marcada");
+        assert_eq!(unsafe { entity_is_dont_destroy_on_load(suelta) }, 0, "no marcada");
+        assert_eq!(
+            unsafe { entity_is_dont_destroy_on_load(999) },
+            BRIDGE_ERR_NOT_FOUND,
+            "inexistente no es «no marcada»"
+        );
 
         restore();
     }

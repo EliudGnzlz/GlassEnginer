@@ -3865,6 +3865,44 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     }
 
     // -----------------------------------------------------------------------
+    // Puente de CONSULTA DontDestroyOnLoad (Object.IsDontDestroyOnLoad)
+    // -----------------------------------------------------------------------
+    // Export NUEVO e independiente (InitDontDestroyOnLoadQueryBridge),
+    // separado del de marcado como manda la regla de la casa: si el
+    // motor es un binario anterior a este bloque, el delegado queda
+    // nulo e IsDontDestroyOnLoad devuelve false (fallback declarado:
+    // sin consulta no se inventa supervivencia).
+
+    private static EntityIsDontDestroyOnLoadDelegate? _entityIsDontDestroyOnLoad;
+
+    /// <summary>True cuando Rust conectó el puente de consulta DDOL.</summary>
+    public static bool DontDestroyOnLoadQueryBridgeAvailable =>
+        _entityIsDontDestroyOnLoad is not null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitDontDestroyOnLoadQueryBridge")]
+    public static void InitDontDestroyOnLoadQueryBridge(IntPtr isDontDestroyFn)
+    {
+        if (isDontDestroyFn != IntPtr.Zero)
+            _entityIsDontDestroyOnLoad =
+                Marshal.GetDelegateForFunctionPointer<EntityIsDontDestroyOnLoadDelegate>(isDontDestroyFn);
+
+        Log(2, "GlassEngine.Core DontDestroyOnLoadQueryBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Consulta DontDestroyOnLoad de una entidad: true si ella o un
+    /// ancestro lleva la marca (el subárbol de la raíz marcada
+    /// sobrevive entero al cambio de escena, como en Unity). False
+    /// si existe sin marca, si no existe o si el puente de consulta
+    /// no está conectado (fallback declarado).
+    /// </summary>
+    public static bool IsDontDestroyOnLoad(ulong entityId)
+    {
+        if (_entityIsDontDestroyOnLoad is null) return false;
+        return _entityIsDontDestroyOnLoad(entityId) == 1;
+    }
+
+    // -----------------------------------------------------------------------
     // Puente de entidad vacía (paquete 4: new GameObject())
     // -----------------------------------------------------------------------
     // Export NUEVO e independiente (InitCreateEmptyEntityBridge): si el
@@ -7684,18 +7722,13 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 Log(4, $"Error en MonoBehaviourHost.AfterUpdates: {ex.Message}");
             }
 
-            // Gancho 4: reconstrucción de gráficos UI sucios
-            // (Graphic.OnPopulateMesh) al final del tick, antes
-            // de dibujar el frame: el camino Unity
-            // SetVerticesDirty pinta sin llamada manual.
-            try
-            {
-                UnityEngine.UI.CanvasUpdateRegistry.instance.ReconstruirSucios();
-            }
-            catch (Exception ex)
-            {
-                Log(4, $"Error reconstruyendo gráficos UI sucios: {ex.Message}");
-            }
+            // Sin flush Canvas aquí (puente Canvas/DDOL): la
+            // reconstrucción UI ya no vive dentro del tick Play,
+            // porque en Edit no hay tick y la vista se pinta igual.
+            // El motor llama a la fase Canvas general
+            // (CanvasUpdatePhase) una vez por frame pintado, tras
+            // este tick y antes de renderizar, en Edit y en Play:
+            // ese es el único drenaje, sin doble flush en Play.
         }
         finally
         {
@@ -7900,6 +7933,151 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         catch (Exception ex)
         {
             Log(4, $"SceneGenerationProbe falló: {ex.Message}");
+            return -3;
+        }
+    }
+
+    /// <summary>
+    /// Export opcional nuevo (puente Canvas/DDOL): fase Canvas
+    /// general pre-render. El motor la llama UNA vez por frame
+    /// pintado, tras el tick de scripts (Update/LateUpdate), la
+    /// física y la animación, y antes de construir los lotes UI
+    /// y renderizar — también en Edit, sin tick de scripts de
+    /// usuario, y en pausa. <paramref name="enJuego"/> (1 =
+    /// Play/standalone, 0 = Edit) solo alimenta los contadores de
+    /// la fachada; la fase corre igual. Dispara
+    /// Canvas.preWillRenderCanvases/willRenderCanvases y drena las
+    /// colas layout/gráfica del CanvasUpdateRegistry: es el único
+    /// flush UI del frame (el tick Play ya no reconstruye, sin
+    /// doble drenaje). Devuelve cuántos elementos reconstruyó o
+    /// -1 ante error interno ya logueado. Un binario Rust anterior
+    /// no lo llama y el flush de esta fachada no corre (la pareja
+    /// vieja motor+DLL conserva su flush en el tick).
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "CanvasUpdatePhase")]
+    public static int CanvasUpdatePhase(int enJuego)
+    {
+        try
+        {
+            return UnityEngine.UI.CanvasUpdateRegistry.instance
+                .EjecutarFaseCanvas(enJuego != 0);
+        }
+        catch (Exception ex)
+        {
+            // Ninguna excepción cruza [UnmanagedCallersOnly]. Los
+            // fallos por elemento/suscriptor ya se aislaron dentro
+            // de la fase; esto es un fallo de la fase misma.
+            Log(4, $"CanvasUpdatePhase falló: {ex.Message}");
+            return -1;
+        }
+    }
+
+    // Sonda E2E del puente Canvas/DDOL (test Rust
+    // canvas_ddol_e2e): elemento ICanvasElement contador real y
+    // suscriptor willRenderCanvases, registrados por la acción
+    // «preparar». Gated por GLASS_CANVAS_DDOL_PROBE=1: sin la
+    // variable el export no hace nada y devuelve error, para que
+    // la sonda no responda en uso normal de la DLL distribuida.
+    private sealed class ElementoSondaCanvas : UnityEngine.UI.ICanvasElement
+    {
+        public int RebuildLayout;
+        public int RebuildPreRender;
+        public int LayoutCompletado;
+        public int GraficoCompletado;
+
+        public void Rebuild(UnityEngine.UI.CanvasUpdate executing)
+        {
+            if (executing == UnityEngine.UI.CanvasUpdate.Layout) RebuildLayout++;
+            else if (executing == UnityEngine.UI.CanvasUpdate.PreRender) RebuildPreRender++;
+        }
+
+        public void LayoutComplete() => LayoutCompletado++;
+        public void GraphicUpdateComplete() => GraficoCompletado++;
+        public bool IsDestroyed() => false;
+    }
+
+    private static readonly ElementoSondaCanvas _sondaElementoLayout = new();
+    private static readonly ElementoSondaCanvas _sondaElementoGrafico = new();
+    private static int _sondaCallbackWillRender;
+    private static bool _sondaPreparada;
+
+    private static void SondaWillRender() => _sondaCallbackWillRender++;
+
+    /// <summary>
+    /// Export opcional (sonda E2E Canvas/DDOL): acciones
+    /// idempotentes (el protocolo de búfer invoca dos veces):
+    /// 0 preparar (suscribe willRenderCanvases y registra un
+    /// elemento layout y uno gráfico sucios), 1 leer, 2 marcar la
+    /// raíz DontDestroyOnLoad por la API pública y leer, 3 limpiar
+    /// (desuscribe/desregistra) y leer. El JSON trae conteos
+    /// medidos: fases en Edit/juego, callbacks, rebuilds por cola
+    /// y la consulta IsDontDestroyOnLoad de raíz/hijo (también vía
+    /// Component)/suelta. Sin GLASS_CANVAS_DDOL_PROBE=1 devuelve
+    /// -3 sin tocar nada.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "CanvasDdolProbe")]
+    public static int CanvasDdolProbe(int accion, ulong raiz, ulong hijo, ulong suelta,
+        IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            if (Environment.GetEnvironmentVariable("GLASS_CANVAS_DDOL_PROBE") != "1")
+                return -3;
+
+            switch (accion)
+            {
+                case 0 when !_sondaPreparada:
+                    UnityEngine.Canvas.willRenderCanvases += SondaWillRender;
+                    UnityEngine.UI.CanvasUpdateRegistry
+                        .RegisterCanvasElementForLayoutRebuild(_sondaElementoLayout);
+                    UnityEngine.UI.CanvasUpdateRegistry
+                        .RegisterCanvasElementForGraphicRebuild(_sondaElementoGrafico);
+                    _sondaPreparada = true;
+                    break;
+                case 2:
+                    UnityEngine.Object.DontDestroyOnLoad(
+                        UnityEngine.GameObject.GetOrCreate(raiz, "SondaRaizDdol"));
+                    break;
+                case 3 when _sondaPreparada:
+                    UnityEngine.Canvas.willRenderCanvases -= SondaWillRender;
+                    UnityEngine.UI.CanvasUpdateRegistry
+                        .UnRegisterCanvasElementForRebuild(_sondaElementoLayout);
+                    UnityEngine.UI.CanvasUpdateRegistry
+                        .UnRegisterCanvasElementForRebuild(_sondaElementoGrafico);
+                    _sondaPreparada = false;
+                    break;
+            }
+
+            var goRaiz = UnityEngine.GameObject.GetOrCreate(raiz, "SondaRaizDdol");
+            var goHijo = UnityEngine.GameObject.GetOrCreate(hijo, "SondaHijoDdol");
+            var goSuelta = UnityEngine.GameObject.GetOrCreate(suelta, "SondaSueltaDdol");
+            string json = System.Text.Json.JsonSerializer.Serialize(
+                new Dictionary<string, object?>
+                {
+                    ["accion"] = accion,
+                    ["is_playing"] = UnityEngine.Application.isPlaying,
+                    ["preparada"] = _sondaPreparada,
+                    ["consulta_disponible"] = DontDestroyOnLoadQueryBridgeAvailable,
+                    ["fases_edit"] = UnityEngine.UI.CanvasUpdateRegistry.FasesEnEdit,
+                    ["fases_juego"] = UnityEngine.UI.CanvasUpdateRegistry.FasesEnJuego,
+                    ["callback_will_render"] = _sondaCallbackWillRender,
+                    ["rebuild_layout"] = _sondaElementoLayout.RebuildLayout,
+                    ["layout_completado"] = _sondaElementoLayout.LayoutCompletado,
+                    ["rebuild_grafico"] = _sondaElementoGrafico.RebuildPreRender,
+                    ["grafico_completado"] = _sondaElementoGrafico.GraficoCompletado,
+                    ["fallos_ultima_fase"] =
+                        UnityEngine.UI.CanvasUpdateRegistry.UltimosFallosFase,
+                    ["ddol_raiz"] = UnityEngine.Object.IsDontDestroyOnLoad(goRaiz),
+                    ["ddol_hijo"] = UnityEngine.Object.IsDontDestroyOnLoad(goHijo),
+                    ["ddol_hijo_componente"] =
+                        UnityEngine.Object.IsDontDestroyOnLoad(goHijo.transform),
+                    ["ddol_suelta"] = UnityEngine.Object.IsDontDestroyOnLoad(goSuelta),
+                });
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"CanvasDdolProbe falló: {ex.Message}");
             return -3;
         }
     }

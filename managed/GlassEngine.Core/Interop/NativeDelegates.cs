@@ -273,6 +273,15 @@ public delegate int EntityDestroyDelegate(ulong entityId);
 public delegate int EntityDontDestroyOnLoadDelegate(ulong entityId);
 
 /// <summary>
+/// Consulta si una entidad es superviviente DontDestroyOnLoad
+/// (ella o un ancestro marcado; el subárbol de la raíz marcada
+/// sobrevive entero). Devuelve 1 si es superviviente, 0 si existe
+/// sin marca y -1 si no existe.
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int EntityIsDontDestroyOnLoadDelegate(ulong entityId);
+
+/// <summary>
 /// Clona una entidad viva con todo su subárbol (PS-3, base de
 /// Object.Instantiate): devuelve el id de la entidad raíz copia,
 /// o 0 si la entidad no existe o el motor no soporta la clonación.

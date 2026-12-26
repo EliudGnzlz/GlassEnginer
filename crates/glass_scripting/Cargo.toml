@@ -18,4 +18,7 @@ thiserror.workspace = true
 [dev-dependencies]
 serde_json = { workspace = true }
 env_logger.workspace = true
+# Sonda E2E Canvas/DDOL: escena real y reparto de cambio de escena
+# de glass_core (ya es dependencia normal; aquí se nombra para el test).
+glass_core.workspace = true
 
