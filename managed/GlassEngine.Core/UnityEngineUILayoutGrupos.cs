@@ -441,6 +441,11 @@ namespace UnityEngine.UI
     /// del padre en su fase, sin leer el eje que la otra fase acaba
     /// de escribir. Sin padre RectTransform, esos dos modos no
     /// escriben nada (declarado: no hay rect contra el que ajustar).
+    /// Ojo: existe además UnityEngine.AspectRatioFitter (modo
+    /// string, puente al dato nativo que aplica el layout de Rust);
+    /// este es el UnityEngine.UI estilo Unity y no deben mezclarse
+    /// en el mismo objeto o el ajuste se aplicaría dos veces.
+    /// Unificarlos va en su propio bloque.
     /// </summary>
     public class AspectRatioFitter : EventSystems.UIBehaviour,
         ILayoutSelfController

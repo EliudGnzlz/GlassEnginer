@@ -239,15 +239,15 @@ namespace GlassEngine.Core.Scripts
             // AspectRatioFitter: ancho controla alto (80x10, ratio 2
             // -> 80x40) y alto controla ancho (10x60 -> 120x60).
             var aspectoA = Crear("AspectoAncho", null, 80f, 10f);
-            var fitterA = aspectoA.gameObject.AddComponent<AspectRatioFitter>();
-            fitterA.aspectMode = AspectRatioFitter.AspectMode.WidthControlsHeight;
+            var fitterA = aspectoA.gameObject.AddComponent<UnityEngine.UI.AspectRatioFitter>();
+            fitterA.aspectMode = UnityEngine.UI.AspectRatioFitter.AspectMode.WidthControlsHeight;
             fitterA.aspectRatio = 2f;
             LayoutRebuilder.ForceRebuildLayoutImmediate(aspectoA);
             r.AspectoAnchoX = aspectoA.sizeDelta.x;
             r.AspectoAnchoY = aspectoA.sizeDelta.y;
             var aspectoB = Crear("AspectoAlto", null, 10f, 60f);
-            var fitterB = aspectoB.gameObject.AddComponent<AspectRatioFitter>();
-            fitterB.aspectMode = AspectRatioFitter.AspectMode.HeightControlsWidth;
+            var fitterB = aspectoB.gameObject.AddComponent<UnityEngine.UI.AspectRatioFitter>();
+            fitterB.aspectMode = UnityEngine.UI.AspectRatioFitter.AspectMode.HeightControlsWidth;
             fitterB.aspectRatio = 2f;
             LayoutRebuilder.ForceRebuildLayoutImmediate(aspectoB);
             r.AspectoAltoX = aspectoB.sizeDelta.x;
