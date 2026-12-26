@@ -8147,6 +8147,52 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     }
 
     /// <summary>
+    /// Export opcional (sonda E2E layout-ui): ejecuta el escenario
+    /// dorado de LayoutDoradoProbe (padre 200x100 HorizontalLayoutGroup
+    /// spacing 10, 3 hijos 50x20, hijo1 ignoreLayout) y devuelve como
+    /// JSON los valores medidos: x/y de los 3 hijos, delta de cola de
+    /// la misma raíz marcada varias veces, delta de dos raíces
+    /// distintas, delta y x del ascenso desde un hijo, y sizeDelta del
+    /// padre tras ContentSizeFitter PreferredSize horizontal. La
+    /// medición reconstruye el escenario limpio en cada llamada, así
+    /// que es idempotente ante la doble invocación del protocolo de
+    /// búfer. Sin GLASS_LAYOUT_DORADO=1 devuelve -3 sin tocar nada.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "LayoutDoradoProbeRun")]
+    public static int LayoutDoradoProbeRun(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            if (Environment.GetEnvironmentVariable("GLASS_LAYOUT_DORADO") != "1")
+                return -3;
+
+            var r = Scripts.LayoutDoradoProbe.Medir();
+            string json = System.Text.Json.JsonSerializer.Serialize(
+                new Dictionary<string, object?>
+                {
+                    ["hijo0_x"] = r.Hijo0X,
+                    ["hijo0_y"] = r.Hijo0Y,
+                    ["hijo1_x"] = r.Hijo1X,
+                    ["hijo1_y"] = r.Hijo1Y,
+                    ["hijo2_x"] = r.Hijo2X,
+                    ["hijo2_y"] = r.Hijo2Y,
+                    ["cola_misma_raiz_delta"] = r.ColaMismaRaizDelta,
+                    ["cola_raices_distintas_delta"] = r.ColaRaicesDistintasDelta,
+                    ["ascenso_delta"] = r.AscensoDelta,
+                    ["ascenso_hijo0_x"] = r.AscensoHijo0X,
+                    ["fitter_size_delta_x"] = r.FitterSizeDeltaX,
+                    ["fitter_size_delta_y"] = r.FitterSizeDeltaY,
+                });
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"LayoutDoradoProbeRun falló: {ex.Message}");
+            return -3;
+        }
+    }
+
+    /// <summary>
     /// Export opcional nuevo (generación de escena): destruye TODAS
     /// las instancias de script en dos fases (OnDisable de todos
     /// los huéspedes y código, luego OnDestroy de todos), con
