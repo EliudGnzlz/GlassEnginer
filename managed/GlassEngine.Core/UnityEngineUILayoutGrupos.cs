@@ -164,8 +164,8 @@ namespace UnityEngine.UI
                 return total;
             }
         }
-        public override void SetLayoutHorizontal() => Colocar();
-        public override void SetLayoutVertical() { }
+        public override void SetLayoutHorizontal() { }
+        public override void SetLayoutVertical() => Colocar();
 
         private void Colocar()
         {
