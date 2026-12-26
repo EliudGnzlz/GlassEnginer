@@ -22,8 +22,9 @@ namespace UnityEngine.UI
             for (var t = rect.parent; t != null; t = t.parent)
             {
                 var p = t.gameObject?.GetComponent<RectTransform>();
-                if (p != null && (p.gameObject.GetComponent<LayoutGroup>() != null
-                    || p.gameObject.GetComponent<ContentSizeFitter>() != null)) raiz = p;
+                if (p != null)
+                    foreach (var c in p.gameObject.GetComponents<Component>())
+                        if (c is ILayoutController) { raiz = p; break; }
             }
             Cola.Add(raiz);
         }
