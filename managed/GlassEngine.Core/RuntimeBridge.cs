@@ -8218,6 +8218,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["aspecto_grupo_size_y"] = r.AspectoGrupoSizeY,
                     ["pref_cero_hijo0_x"] = r.PrefCeroHijo0X,
                     ["pref_cero_hijo1_x"] = r.PrefCeroHijo1X,
+                    ["aspecto_grupo_v_size_y"] = r.AspectoGrupoVSizeY,
+                    ["aspecto_grupo_v_hermano_y"] = r.AspectoGrupoVHermanoY,
+                    ["fitter_empate_size_x"] = r.FitterEmpateSizeX,
                 });
             return EscribirUtf8EnBufer(json, bufer, capacidad);
         }

@@ -125,8 +125,11 @@ namespace UnityEngine.UI
             foreach (var c in h.gameObject.GetComponents<Component>())
             {
                 if (c is not ILayoutElement e) continue;
+                if (c is Behaviour b && !b.enabled) continue;
                 float valor = horizontal ? e.preferredWidth : e.preferredHeight;
                 if (valor < 0f) continue;
+                float minimo = horizontal ? e.minWidth : e.minHeight;
+                if (minimo >= 0f) valor = System.Math.Max(valor, minimo);
                 if (mejor is null || e.layoutPriority > mejorPrioridad)
                 {
                     mejor = valor;
@@ -425,16 +428,25 @@ namespace UnityEngine.UI
         public FitMode horizontalFit { get; set; }
         public FitMode verticalFit { get; set; }
 
-        // El ILayoutElement de mayor layoutPriority del objeto que
-        // declara el valor pedido (el grupo, un LayoutElement o uno
-        // de usuario), como elige LayoutUtility en Unity: un
-        // LayoutElement con preferred -1 no tapa al grupo.
-        private ILayoutElement? Elemento(bool horizontal, FitMode modo)
+        // Valor que manda en el objeto: el del ILayoutElement de
+        // mayor layoutPriority que lo declara, con desempate por
+        // maximo a igual prioridad como LayoutUtility en Unity (y
+        // como Preferido en los grupos). Un LayoutElement con
+        // preferred -1 no tapa al grupo, uno deshabilitado no
+        // cuenta, y el min declarado es cota inferior del
+        // preferred. Cada candidato calcula su entrada del eje
+        // antes de leerse, para que la llamada directa a la fase
+        // (fuera del LayoutRebuilder) mida valores frescos.
+        private float? Valor(bool horizontal, FitMode modo)
         {
-            ILayoutElement? mejor = null;
+            float? mejor = null;
+            int mejorPrioridad = int.MinValue;
             foreach (var c in gameObject.GetComponents<Component>())
             {
                 if (c is not ILayoutElement e) continue;
+                if (c is Behaviour b && !b.enabled) continue;
+                if (horizontal) e.CalculateLayoutInputHorizontal();
+                else e.CalculateLayoutInputVertical();
                 float valor = (horizontal, modo) switch
                 {
                     (true, FitMode.PreferredSize) => e.preferredWidth,
@@ -442,9 +454,18 @@ namespace UnityEngine.UI
                     (false, FitMode.PreferredSize) => e.preferredHeight,
                     (false, _) => e.minHeight,
                 };
-                if (valor >= 0f
-                    && (mejor is null || e.layoutPriority > mejor.layoutPriority))
-                    mejor = e;
+                if (valor < 0f) continue;
+                if (modo == FitMode.PreferredSize)
+                {
+                    float minimo = horizontal ? e.minWidth : e.minHeight;
+                    if (minimo >= 0f) valor = System.Math.Max(valor, minimo);
+                }
+                if (mejor is null || e.layoutPriority > mejorPrioridad
+                    || (e.layoutPriority == mejorPrioridad && valor > mejor.Value))
+                {
+                    mejor = valor;
+                    mejorPrioridad = e.layoutPriority;
+                }
             }
             return mejor;
         }
@@ -453,24 +474,18 @@ namespace UnityEngine.UI
         {
             if (horizontalFit == FitMode.Unconstrained) return;
             var rt = gameObject?.GetComponent<RectTransform>(); if (rt is null) return;
-            var elemento = Elemento(true, horizontalFit); if (elemento is null) return;
-            elemento.CalculateLayoutInputHorizontal();
-            float ancho = horizontalFit == FitMode.PreferredSize
-                ? elemento.preferredWidth : elemento.minWidth;
+            float? ancho = Valor(true, horizontalFit); if (ancho is null) return;
             rt.sizeDelta = new Vector2(
-                System.Math.Max(0f, ancho), rt.sizeDelta.y);
+                System.Math.Max(0f, ancho.Value), rt.sizeDelta.y);
         }
 
         public void SetLayoutVertical()
         {
             if (verticalFit == FitMode.Unconstrained) return;
             var rt = gameObject?.GetComponent<RectTransform>(); if (rt is null) return;
-            var elemento = Elemento(false, verticalFit); if (elemento is null) return;
-            elemento.CalculateLayoutInputVertical();
-            float alto = verticalFit == FitMode.PreferredSize
-                ? elemento.preferredHeight : elemento.minHeight;
+            float? alto = Valor(false, verticalFit); if (alto is null) return;
             rt.sizeDelta = new Vector2(
-                rt.sizeDelta.x, System.Math.Max(0f, alto));
+                rt.sizeDelta.x, System.Math.Max(0f, alto.Value));
         }
     }
 

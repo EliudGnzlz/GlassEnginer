@@ -48,6 +48,8 @@ namespace GlassEngine.Core.Scripts
             public float FitterVerticalHijo0Y, FitterVerticalHijo1Y;
             public float AspectoGrupoSizeX, AspectoGrupoSizeY;
             public float PrefCeroHijo0X, PrefCeroHijo1X;
+            public float AspectoGrupoVSizeY, AspectoGrupoVHermanoY;
+            public float FitterEmpateSizeX;
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -203,7 +205,7 @@ namespace GlassEngine.Core.Scripts
             r.GridYTrasH = g1.anchoredPosition.y;
             r.GridSizeYTrasH = g1.sizeDelta.y;
             grupoG.SetLayoutVertical();
-            r.GridXTrasV = g2.anchoredPosition.x;
+            r.GridXTrasV = g1.anchoredPosition.x;
             r.GridHijo2YTrasV = g2.anchoredPosition.y;
             _ = g0;
 
@@ -299,6 +301,31 @@ namespace GlassEngine.Core.Scripts
             grupoP.SetLayoutHorizontal();
             r.PrefCeroHijo0X = p0.anchoredPosition.x;
             r.PrefCeroHijo1X = p1.anchoredPosition.x;
+
+            // Aspecto WidthControlsHeight en grupo vertical
+            // 100x200: la fase horizontal ensancha el hijo a 100 y
+            // recalcula su alto a 50 antes de que la fase vertical
+            // coloque al hermano debajo (y=140, no 180).
+            var padreAV = Crear("AspectoGrupoVPadre", null, 100f, 200f);
+            padreAV.gameObject.AddComponent<VerticalLayoutGroup>();
+            var hijoAV = Crear("AspectoGrupoVHijo", padreAV.gameObject, 10f, 10f);
+            var fitterAV = hijoAV.gameObject.AddComponent<UnityEngine.UI.AspectRatioFitter>();
+            fitterAV.aspectMode = UnityEngine.UI.AspectRatioFitter.AspectMode.WidthControlsHeight;
+            fitterAV.aspectRatio = 2f;
+            var hermanoAV = Crear("AspectoGrupoVHermano", padreAV.gameObject, 50f, 20f);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(padreAV);
+            r.AspectoGrupoVSizeY = hijoAV.sizeDelta.y;
+            r.AspectoGrupoVHermanoY = hermanoAV.anchoredPosition.y;
+
+            // Empate de fitter: dos LayoutElement de igual prioridad
+            // con preferredWidth 0 y 50; manda el maximo (50).
+            var padreE = Crear("FitterEmpatePadre", null, 10f, 10f);
+            padreE.gameObject.AddComponent<LayoutElement>().preferredWidth = 0f;
+            padreE.gameObject.AddComponent<LayoutElement>().preferredWidth = 50f;
+            var fitterE = padreE.gameObject.AddComponent<ContentSizeFitter>();
+            fitterE.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+            LayoutRebuilder.ForceRebuildLayoutImmediate(padreE);
+            r.FitterEmpateSizeX = padreE.sizeDelta.x;
         }
     }
 }

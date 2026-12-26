@@ -217,7 +217,7 @@ fn asertar_dorados(v: &serde_json::Value) {
     // Aislamiento de fase, Grid celda 40x30 spacing 10/5 2 columnas:
     // la horizontal coloca hijo1 x=70 sin tocar centinela y=9 ni
     // sizeDelta.y=10; la vertical coloca hijo2 y=150 (segunda fila)
-    // sin mover su x=20.
+    // sin mover el x=70 de hijo1.
     assert_eq!(numero(v, "grid_x_tras_h"), 70.0, "grid fase H hijo1 x: {v}");
     assert_eq!(numero(v, "grid_y_tras_h"), 9.0, "grid fase H no toca y: {v}");
     assert_eq!(
@@ -225,7 +225,7 @@ fn asertar_dorados(v: &serde_json::Value) {
         10.0,
         "grid fase H no toca sizeDelta.y: {v}"
     );
-    assert_eq!(numero(v, "grid_x_tras_v"), 20.0, "grid fase V no mueve x: {v}");
+    assert_eq!(numero(v, "grid_x_tras_v"), 70.0, "grid fase V no mueve x: {v}");
     assert_eq!(
         numero(v, "grid_hijo2_y_tras_v"),
         150.0,
@@ -312,6 +312,26 @@ fn asertar_dorados(v: &serde_json::Value) {
     // Preferred 0 declarado ocupa 0: hijo0 x=0, hijo1 x=25.
     assert_eq!(numero(v, "pref_cero_hijo0_x"), 0.0, "preferred 0 hijo0 x: {v}");
     assert_eq!(numero(v, "pref_cero_hijo1_x"), 25.0, "preferred 0 hijo1 x: {v}");
+    // Aspecto WidthControlsHeight en grupo vertical: el alto se
+    // recalcula a 50 en la fase horizontal y el hermano se coloca
+    // debajo en la vertical (y=140).
+    assert_eq!(
+        numero(v, "aspecto_grupo_v_size_y"),
+        50.0,
+        "aspecto en grupo vertical alto recalculado: {v}"
+    );
+    assert_eq!(
+        numero(v, "aspecto_grupo_v_hermano_y"),
+        140.0,
+        "hermano bajo el alto recalculado: {v}"
+    );
+    // Empate de fitter a igual prioridad: manda el máximo (50),
+    // no el primer componente (0).
+    assert_eq!(
+        numero(v, "fitter_empate_size_x"),
+        50.0,
+        "fitter empate igual prioridad gana el máximo: {v}"
+    );
 }
 
 #[test]
