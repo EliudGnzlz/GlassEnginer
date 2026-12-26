@@ -3,12 +3,40 @@ namespace UnityEngine.UI
     /// <summary>Reconstrucción de layout de Unity (respaldo v1).</summary>
     public static class LayoutRebuilder
     {
+        private static readonly System.Collections.Generic.HashSet<RectTransform> Cola =
+            new System.Collections.Generic.HashSet<RectTransform>();
+
         public static void ForceRebuildLayoutImmediate(RectTransform layoutRoot)
         {
+            if (layoutRoot is null) return;
+            Cola.Remove(layoutRoot);
+            Reconstruir(layoutRoot);
         }
 
         public static void MarkLayoutForRebuild(RectTransform rect)
         {
+            if (rect is null) return;
+            // Cola por raíz: sube al ancestro con ILayoutController más alto.
+            RectTransform raiz = rect;
+            for (var p = rect.parent as RectTransform; p != null; p = p.parent as RectTransform)
+                if (p.gameObject?.GetComponent<ILayoutController>() != null) raiz = p;
+            Cola.Add(raiz);
+        }
+
+        internal static void ProcesarCola()
+        {
+            if (Cola.Count == 0) return;
+            var pendientes = new System.Collections.Generic.List<RectTransform>(Cola);
+            Cola.Clear();
+            foreach (var raiz in pendientes) Reconstruir(raiz);
+        }
+
+        private static void Reconstruir(RectTransform raiz)
+        {
+            foreach (var c in raiz.gameObject.GetComponentsInChildren<ILayoutController>())
+                c.SetLayoutHorizontal();
+            foreach (var c in raiz.gameObject.GetComponentsInChildren<ILayoutController>())
+                c.SetLayoutVertical();
         }
     }
 
