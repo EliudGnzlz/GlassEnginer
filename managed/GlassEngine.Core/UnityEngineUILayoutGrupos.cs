@@ -72,10 +72,13 @@ namespace UnityEngine.UI
             var lista = new System.Collections.Generic.List<RectTransform>();
             if (transform is null) return lista;
             for (int i = 0; i < transform.childCount; i++)
-                if (transform.GetChild(i) is RectTransform rt
-                    && rt.gameObject != null && rt.gameObject.activeInHierarchy
+            {
+                var hijo = transform.GetChild(i);
+                var rt = hijo?.gameObject?.GetComponent<RectTransform>();
+                if (rt != null && rt.gameObject.activeInHierarchy
                     && !(rt.gameObject.GetComponent<LayoutElement>()?.ignoreLayout ?? false))
                     lista.Add(rt);
+            }
             return lista;
         }
 

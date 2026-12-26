@@ -26,6 +26,7 @@ namespace GlassEngine.Core.Scripts
                 hrt.sizeDelta = new Vector2(50f, 20f);
                 if (i == 1) h.AddComponent<LayoutElement>().ignoreLayout = true;
             }
+            Debug.Log($"[LayoutDorado] grupo transform={(grupo.transform==null?"null":"ok")} hijos={padre.transform.childCount} rect={rt.rect}");
             LayoutRebuilder.MarkLayoutForRebuild(rt);
             LayoutRebuilder.MarkLayoutForRebuild(rt);
             LayoutRebuilder.ForceRebuildLayoutImmediate(rt);
