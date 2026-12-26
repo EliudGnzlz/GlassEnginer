@@ -1,0 +1,36 @@
+using UnityEngine;
+using UnityEngine.UI;
+
+namespace GlassEngine.Core.Scripts
+{
+    /// <summary>Dorado layout-ui: rect numéricos ignoreLayout on/off y cola por raíz.</summary>
+    public static class LayoutDoradoProbe
+    {
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        public static void Correr()
+        {
+            var padre = new GameObject("LayoutDoradoPadre");
+            var rt = padre.GetComponent<RectTransform>() ?? padre.AddComponent<RectTransform>();
+            rt.sizeDelta = new Vector2(200f, 100f);
+            var grupo = padre.AddComponent<HorizontalLayoutGroup>();
+            grupo.spacing = 10f;
+            for (int i = 0; i < 3; i++)
+            {
+                var h = new GameObject("H" + i);
+                h.transform.SetParent(padre.transform);
+                var hrt = h.GetComponent<RectTransform>() ?? h.AddComponent<RectTransform>();
+                hrt.sizeDelta = new Vector2(50f, 20f);
+                if (i == 1) h.AddComponent<LayoutElement>().ignoreLayout = true;
+            }
+            LayoutRebuilder.MarkLayoutForRebuild(rt);
+            LayoutRebuilder.MarkLayoutForRebuild(rt);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(rt);
+            for (int i = 0; i < 3; i++)
+            {
+                var h = padre.transform.GetChild(i) as RectTransform;
+                Debug.Log($"[LayoutDorado] hijo{i} x={h.anchoredPosition.x} y={h.anchoredPosition.y}");
+            }
+            Debug.Log("[LayoutDorado] FIN");
+        }
+    }
+}
