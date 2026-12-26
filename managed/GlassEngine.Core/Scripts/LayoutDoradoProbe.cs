@@ -50,6 +50,10 @@ namespace GlassEngine.Core.Scripts
             var hijo0 = padre.transform.GetChild(0).gameObject.GetComponent<RectTransform>();
             LayoutRebuilder.MarkLayoutForRebuild(hijo0); LayoutRebuilder.ProcesarCola();
             Debug.Log($"[LayoutDorado] ascenso hijo delta={LayoutRebuilder.Reconstrucciones-antes3} x={hijo0.anchoredPosition.x}");
+            var fitter = padre.AddComponent<ContentSizeFitter>();
+            fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+            LayoutRebuilder.ForceRebuildLayoutImmediate(rt);
+            Debug.Log($"[LayoutDorado] fitter grupo sizeDelta x={rt.sizeDelta.x} y={rt.sizeDelta.y}");
             Debug.Log("[LayoutDorado] FIN");
         }
     }
