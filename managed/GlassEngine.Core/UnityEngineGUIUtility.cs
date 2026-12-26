@@ -50,7 +50,7 @@ namespace UnityEngine.UI
     /// <summary>
     /// Elemento de layout de Unity (respaldo local declarado).
     /// </summary>
-    public class LayoutElement : UnityEngine.EventSystems.UIBehaviour, ILayoutIgnorer
+    public class LayoutElement : UnityEngine.EventSystems.UIBehaviour, ILayoutIgnorer, ILayoutElement
     {
         public bool ignoreLayout { get; set; }
         public float minWidth { get; set; } = -1f;
@@ -60,5 +60,7 @@ namespace UnityEngine.UI
         public float flexibleWidth { get; set; } = -1f;
         public float flexibleHeight { get; set; } = -1f;
         public int layoutPriority { get; set; } = 1;
+        public void CalculateLayoutInputHorizontal() { }
+        public void CalculateLayoutInputVertical() { }
     }
 }
