@@ -37,7 +37,7 @@ namespace UnityEngine.UI
             if (Cola.Count == 0) return;
             var pendientes = new System.Collections.Generic.List<RectTransform>(Cola);
             Cola.Clear();
-            foreach (var raiz in pendientes) { try { Reconstruir(raiz); } catch { Cola.Add(raiz); throw; } }
+            System.Exception? ultimo=null; foreach (var raiz in pendientes) { try { Reconstruir(raiz); } catch (System.Exception e) { Cola.Add(raiz); ultimo=e; } } if (ultimo!=null) throw ultimo;
         }
 
         private static int Profundidad(ILayoutController c)
