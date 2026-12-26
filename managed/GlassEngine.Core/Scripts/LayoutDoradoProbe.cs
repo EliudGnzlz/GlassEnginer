@@ -35,6 +35,10 @@ namespace GlassEngine.Core.Scripts
                 var h = padre.transform.GetChild(i).gameObject.GetComponent<RectTransform>();
                 Debug.Log($"[LayoutDorado] hijo{i} x={h.anchoredPosition.x} y={h.anchoredPosition.y}");
             }
+            var antes = LayoutRebuilder.Reconstrucciones;
+            LayoutRebuilder.MarkLayoutForRebuild(rt); LayoutRebuilder.MarkLayoutForRebuild(rt); LayoutRebuilder.MarkLayoutForRebuild(rt);
+            LayoutRebuilder.ProcesarCola();
+            Debug.Log($"[LayoutDorado] cola misma raiz delta={LayoutRebuilder.Reconstrucciones-antes}");
             Debug.Log("[LayoutDorado] FIN");
         }
     }

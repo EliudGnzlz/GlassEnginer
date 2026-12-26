@@ -3,6 +3,7 @@ namespace UnityEngine.UI
     /// <summary>Reconstrucción de layout de Unity (respaldo v1).</summary>
     public static class LayoutRebuilder
     {
+        public static int Reconstrucciones { get; private set; }
         private static readonly System.Collections.Generic.HashSet<RectTransform> Cola =
             new System.Collections.Generic.HashSet<RectTransform>();
 
@@ -33,6 +34,7 @@ namespace UnityEngine.UI
 
         private static void Reconstruir(RectTransform raiz)
         {
+            Reconstrucciones++;
             var controladores = new System.Collections.Generic.List<ILayoutController>();
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<LayoutGroup>());
             controladores.AddRange(raiz.gameObject.GetComponentsInChildren<ContentSizeFitter>());
