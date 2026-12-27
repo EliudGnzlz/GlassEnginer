@@ -1750,6 +1750,79 @@ private static InputAxisCountDelegate? _inputAxisCount;
         }
     }
 
+    // Puente de parámetros vector (Animator.SetVector/GetVector):
+    // export nuevo y separado, como los demás puentes del Animator.
+    private static AnimatorSetVectorDelegate? _animatorSetVector;
+    private static AnimatorGetVectorDelegate? _animatorGetVector;
+
+    /// <summary>True cuando Rust conectó el puente vector del Animator.</summary>
+    public static bool AnimatorVectorAvailable => _animatorSetVector is not null;
+
+    [UnmanagedCallersOnly(EntryPoint = "InitAnimatorVectorBridge")]
+    public static void InitAnimatorVectorBridge(IntPtr setVectorFn, IntPtr getVectorFn)
+    {
+        if (setVectorFn != IntPtr.Zero)
+            _animatorSetVector = Marshal.GetDelegateForFunctionPointer<AnimatorSetVectorDelegate>(setVectorFn);
+        if (getVectorFn != IntPtr.Zero)
+            _animatorGetVector = Marshal.GetDelegateForFunctionPointer<AnimatorGetVectorDelegate>(getVectorFn);
+
+        Log(2, "GlassEngine.Core AnimatorVectorBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Fija un parámetro vector de la entidad. Devuelve 0 si el
+    /// motor aceptó, -1 si no hay entidad/Animator, -2 si el nombre
+    /// es nulo y -4 si el puente no está conectado.
+    /// </summary>
+    public static int AnimatorSetVector(ulong entityId, string name, float x, float y, float z)
+    {
+        if (_animatorSetVector is null) return -4;
+        if (name is null) return -2;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(name);
+        try
+        {
+            return _animatorSetVector(entityId, utf8, x, y, z);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
+    /// <summary>
+    /// Lee un parámetro vector. Devuelve 0 si existe; con error las
+    /// salidas quedan en 0 (mismos códigos que
+    /// <see cref="AnimatorSetVector"/>).
+    /// </summary>
+    public static int AnimatorGetVector(ulong entityId, string name,
+        out float x, out float y, out float z)
+    {
+        x = 0f;
+        y = 0f;
+        z = 0f;
+        if (_animatorGetVector is null) return -4;
+        if (name is null) return -2;
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(name);
+        float[] buf = new float[3];
+        GCHandle handle = GCHandle.Alloc(buf, GCHandleType.Pinned);
+        try
+        {
+            int rc = _animatorGetVector(entityId, utf8, handle.AddrOfPinnedObject());
+            if (rc == 0)
+            {
+                x = buf[0];
+                y = buf[1];
+                z = buf[2];
+            }
+            return rc;
+        }
+        finally
+        {
+            handle.Free();
+            Marshal.FreeCoTaskMem(utf8);
+        }
+    }
+
     /// <summary>
     /// Nombres de estado de la máquina: <paramref name="current"/> es el
     /// estado actual (el destino durante un fundido) y <paramref name="from"/>
@@ -8227,6 +8300,56 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         catch (Exception ex)
         {
             Log(4, $"LayoutDoradoProbeRun falló: {ex.Message}");
+            return -3;
+        }
+    }
+
+    /// <summary>
+    /// Export opcional (sonda E2E bloque abiertos): grafo y arma
+    /// sintéticos con listas polimórficas [SerializeReference] en
+    /// el sobre del ripper, parámetro vector del Animator y Cursor
+    /// de la fachada. Devuelve JSON con los valores medidos; sin
+    /// GLASS_ABIERTOS=1 devuelve -3 sin tocar nada.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "AbiertosProbeRun")]
+    public static int AbiertosProbeRun(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            if (Environment.GetEnvironmentVariable("GLASS_ABIERTOS") != "1")
+                return -3;
+
+            var r = Scripts.AbiertosProbe.Medir();
+            string json = System.Text.Json.JsonSerializer.Serialize(
+                new Dictionary<string, object?>
+                {
+                    ["parametros"] = r.Parametros,
+                    ["blink_encontrado"] = r.BlinkEncontrado,
+                    ["blink_x"] = r.BlinkX,
+                    ["blink_y"] = r.BlinkY,
+                    ["blink_z"] = r.BlinkZ,
+                    ["compartido_misma_instancia"] = r.CompartidoMismaInstancia,
+                    ["nulo_es_null"] = r.NuloEsNull,
+                    ["antes_cargador"] = r.AntesCargador,
+                    ["antes_reserva"] = r.AntesReserva,
+                    ["tras_disparo_cargador"] = r.TrasDisparoCargador,
+                    ["tras_disparo_reserva"] = r.TrasDisparoReserva,
+                    ["tras_recarga_cargador"] = r.TrasRecargaCargador,
+                    ["tras_recarga_reserva"] = r.TrasRecargaReserva,
+                    ["vector_nombre_x"] = r.VectorNombreX,
+                    ["vector_nombre_y"] = r.VectorNombreY,
+                    ["vector_nombre_z"] = r.VectorNombreZ,
+                    ["vector_hash_x"] = r.VectorHashX,
+                    ["vector_hash_y"] = r.VectorHashY,
+                    ["vector_hash_z"] = r.VectorHashZ,
+                    ["cursor_modo"] = r.CursorModo,
+                    ["cursor_visible"] = r.CursorVisible,
+                });
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"AbiertosProbeRun falló: {ex.Message}");
             return -3;
         }
     }

@@ -180,6 +180,13 @@ public delegate int AnimatorStateTimesDelegate(ulong entityId, IntPtr outTimes);
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int AnimatorHasControllerDelegate(ulong entityId);
 
+// Puente de parámetros vector (InitAnimatorVectorBridge).
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int AnimatorSetVectorDelegate(ulong entityId, IntPtr name, float x, float y, float z);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int AnimatorGetVectorDelegate(ulong entityId, IntPtr name, IntPtr outXyz);
+
 // ---------------------------------------------------------------------------
 // Punto de interacción de los grafos (Shader.SetInteractionPoint).
 // ---------------------------------------------------------------------------

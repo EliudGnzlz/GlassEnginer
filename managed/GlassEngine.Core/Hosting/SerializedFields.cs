@@ -69,7 +69,117 @@ internal static class SerializedFields
         ArgumentNullException.ThrowIfNull(warnOnce);
         if (fields.ValueKind != JsonValueKind.Object)
             return;
-        AplicarMiembros(target, fields, warnOnce, resolverReferencias);
+        // Identidad [SerializeReference]: los rid son por objeto
+        // serializado (este Apply). La pila permite Apply anidados
+        // (un resolver que carga otro asset) sin mezclar rid de
+        // objetos distintos que reutilicen el mismo número.
+        var pila = s_pilaReferenciados ??= new Stack<Dictionary<long, object>>();
+        pila.Push(new Dictionary<long, object>());
+        try
+        {
+            AplicarMiembros(target, fields, warnOnce, resolverReferencias);
+        }
+        finally
+        {
+            pila.Pop();
+        }
+    }
+
+    [ThreadStatic]
+    private static Stack<Dictionary<long, object>>? s_pilaReferenciados;
+
+    private static Dictionary<long, object>? CacheReferenciadosActual =>
+        s_pilaReferenciados is { Count: > 0 } pila ? pila.Peek() : null;
+
+    /// <summary>
+    /// Sobre `[SerializeReference]` tal como lo emite el ripper
+    /// (YAML expandido y binario, misma forma):
+    /// `{rid, type: {class, ns, asm}, data: {...}}`. Exige las tres
+    /// claves y `type` objeto con `class` texto para no desenvolver
+    /// un diccionario del usuario que casualmente tenga esos nombres
+    /// con otra forma.
+    /// </summary>
+    private static bool EsSobreReferenciado(JsonElement valor,
+        out long rid, out string clase, out string ns, out string asm,
+        out JsonElement datos)
+    {
+        rid = 0;
+        clase = string.Empty;
+        ns = string.Empty;
+        asm = string.Empty;
+        datos = default;
+        if (valor.ValueKind != JsonValueKind.Object
+            || !valor.TryGetProperty("rid", out JsonElement ridJson)
+            || !ridJson.TryGetInt64(out rid)
+            || !valor.TryGetProperty("type", out JsonElement tipoJson)
+            || !valor.TryGetProperty("data", out datos))
+            return false;
+        if (tipoJson.ValueKind == JsonValueKind.Null)
+            return true; // referencia nula: rid<0 o sin entrada
+        if (tipoJson.ValueKind != JsonValueKind.Object
+            || !tipoJson.TryGetProperty("class", out JsonElement claseJson)
+            || claseJson.ValueKind != JsonValueKind.String)
+            return false;
+        clase = claseJson.GetString() ?? string.Empty;
+        if (tipoJson.TryGetProperty("ns", out JsonElement nsJson)
+            && nsJson.ValueKind == JsonValueKind.String)
+            ns = nsJson.GetString() ?? string.Empty;
+        if (tipoJson.TryGetProperty("asm", out JsonElement asmJson)
+            && asmJson.ValueKind == JsonValueKind.String)
+            asm = asmJson.GetString() ?? string.Empty;
+        return true;
+    }
+
+    /// <summary>
+    /// Tipo concreto de un sobre SerializeReference: primero el
+    /// ensamblado que nombra el sobre (`asm`, p. ej. Assembly-CSharp
+    /// o el asmdef del paquete), después cualquier ensamblado
+    /// cargado con ese nombre completo. Cubre anidados
+    /// (`Externa/Interna` y `Externa+Interna` de Unity). Null si no
+    /// existe o es ambiguo entre ensamblados sin asm que lo fije.
+    /// </summary>
+    private static Type? ResolverTipoReferenciado(string clase, string ns, string asm)
+    {
+        if (string.IsNullOrEmpty(clase))
+            return null;
+        string nombre = string.IsNullOrEmpty(ns) ? clase : ns + "." + clase;
+        string[] candidatos = nombre.Contains('/')
+            ? new[] { nombre.Replace('/', '+'), nombre }
+            : new[] { nombre };
+        var ensamblados = AppDomain.CurrentDomain.GetAssemblies();
+        // 1) El ensamblado del sobre manda.
+        if (!string.IsNullOrEmpty(asm))
+        {
+            foreach (var ensamblado in ensamblados)
+            {
+                if (!string.Equals(ensamblado.GetName().Name, asm,
+                        StringComparison.OrdinalIgnoreCase))
+                    continue;
+                foreach (string candidato in candidatos)
+                {
+                    Type? t = ensamblado.GetType(candidato, throwOnError: false);
+                    if (t is not null)
+                        return t;
+                }
+            }
+        }
+        // 2) Nombre completo único entre los cargados.
+        Type? unico = null;
+        foreach (var ensamblado in ensamblados)
+        {
+            foreach (string candidato in candidatos)
+            {
+                Type? t;
+                try { t = ensamblado.GetType(candidato, throwOnError: false); }
+                catch { t = null; }
+                if (t is null)
+                    continue;
+                if (unico is not null && unico != t)
+                    return null; // ambiguo sin asm que lo fije
+                unico = t;
+            }
+        }
+        return unico;
     }
 
     /// <summary>Campos desconocidos preservados lateralmente para el objeto.</summary>
@@ -459,6 +569,29 @@ internal static class SerializedFields
         // componente; sin $ref sigue la regla general.
         if (tipo.IsInterface && TieneRef(valor))
             return null;
+        // [SerializeReference]: el sobre trae el tipo concreto, así
+        // que un campo abstracto/interfaz (o lista/array de ellos)
+        // es convertible aunque haya varias subclases. Sin esto el
+        // grafo polimórfico nacía sin parámetros ni módulos.
+        if (EsSobreReferenciado(valor, out _, out _, out _, out _, out _))
+            return null;
+        if ((tipo.IsArray || EsLista(tipo, out _))
+            && valor.ValueKind == JsonValueKind.Array)
+        {
+            Type elemento = tipo.IsArray
+                ? tipo.GetElementType()!
+                : tipo.GetGenericArguments()[0];
+            foreach (JsonElement item in valor.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Null
+                    || EsSobreReferenciado(item, out _, out _, out _, out _, out _))
+                    continue;
+                string? razonItem = RazonNoConvertible(elemento, item, conResolver);
+                if (razonItem is not null)
+                    return $"elemento {elemento.Name}: {razonItem}";
+            }
+            return null;
+        }
         if (!conResolver)
             return RazonNoConvertible(tipo);
         if (EsReferenciaPorGuid(tipo))
@@ -981,6 +1114,59 @@ internal static class SerializedFields
         if (valor.ValueKind == JsonValueKind.Null && !tipo.IsValueType)
             return null;
 
+        // [SerializeReference]: sobre {rid, type:{class,ns,asm}, data}.
+        // El tipo concreto manda sobre el declarado (abstracto,
+        // interfaz o concreto): se instancia ese, se registra por
+        // rid ANTES de aplicar data (identidad compartida y ciclos
+        // del mismo objeto serializado) y data se aplica con las
+        // mismas reglas que cualquier clase serializable, incluidos
+        // $ref a escena dentro. rid<0, data null o clase vacía es
+        // referencia nula. Tipo no resuelto o no asignable: null
+        // con aviso, nunca instancia vacía del tipo declarado.
+        if (EsSobreReferenciado(valor, out long rid, out string claseRef,
+                out string nsRef, out string asmRef, out JsonElement datosRef))
+        {
+            if (rid < 0 || datosRef.ValueKind == JsonValueKind.Null
+                || string.IsNullOrEmpty(claseRef))
+                return null;
+            var cache = CacheReferenciadosActual;
+            if (cache is not null && cache.TryGetValue(rid, out object? compartido))
+                return compartido;
+            Type? concreto = ResolverTipoReferenciado(claseRef, nsRef, asmRef);
+            if (concreto is null || concreto.IsAbstract || concreto.IsInterface
+                || !tipo.IsAssignableFrom(concreto))
+            {
+                warnOnce($"fields|referenciado|{nsRef}.{claseRef}|{asmRef}",
+                    $"[SerializeReference] tipo '{nsRef}.{claseRef}' ({asmRef}) no resuelto o no asignable a {tipo.Name}; se deja en null");
+                return null;
+            }
+            object instanciaRef = CrearInstancia(concreto);
+            cache?.Add(rid, instanciaRef);
+            if (datosRef.ValueKind == JsonValueKind.Object)
+                AplicarMiembros(instanciaRef, datosRef, warnOnce, resolverReferencias);
+            RellenarColeccionesNulas(instanciaRef, concreto);
+            return instanciaRef;
+        }
+
+        // {rid: N} pelado: ciclo cortado por el ripper o escena
+        // anterior a la expansión. Solo resuelve contra la caché
+        // del Apply en curso; si no está, null con aviso.
+        if (valor.ValueKind == JsonValueKind.Object
+            && valor.TryGetProperty("rid", out JsonElement ridPelado)
+            && ridPelado.TryGetInt64(out long ridSolo)
+            && !valor.TryGetProperty("type", out _)
+            && !valor.TryGetProperty("data", out _))
+        {
+            if (ridSolo < 0)
+                return null;
+            if (CacheReferenciadosActual is { } cacheSolo
+                && cacheSolo.TryGetValue(ridSolo, out object? yaCreado))
+                return yaCreado;
+            warnOnce($"fields|referenciado|rid-solo|{tipo.FullName}",
+                $"[SerializeReference] rid {ridSolo} sin datos para {tipo.Name}; se deja en null");
+            return null;
+        }
+
         // Convergencia: una referencia `{fileID, guid}` (etiqueta `$ref`,
         // antes `$unityRef`) se resuelve por el resolver propio si lo hay
         // (Resources.Load, con contexto del asset que se carga); si no,
@@ -1314,11 +1500,17 @@ internal static class SerializedFields
             : tipo;
         object instancia = CrearInstancia(tipoConcreto);
         AplicarMiembros(instancia, valor, warnOnce, resolverReferencias);
-        // Sin constructor (GetUninitializedObject) los inicializadores
-        // no corren: una colección serializada ausente en el JSON
-        // quedaría null y el código del usuario (que en Unity la
-        // recibe inicializada por el serializador) lanzaría NRE.
-        // Colección null -> vacía, como Unity.
+        RellenarColeccionesNulas(instancia, tipoConcreto);
+        return instancia;
+    }
+
+    // Sin constructor (GetUninitializedObject) los inicializadores
+    // no corren: una colección serializada ausente en el JSON
+    // quedaría null y el código del usuario (que en Unity la
+    // recibe inicializada por el serializador) lanzaría NRE.
+    // Colección null -> vacía, como Unity.
+    private static void RellenarColeccionesNulas(object instancia, Type tipoConcreto)
+    {
         foreach (FieldInfo campo in CamposSerializables(tipoConcreto))
         {
             if (campo.GetValue(instancia) is not null)
@@ -1330,7 +1522,6 @@ internal static class SerializedFields
                 && ft.GetGenericTypeDefinition() == typeof(Dictionary<,>)))
                 campo.SetValue(instancia, Activator.CreateInstance(ft));
         }
-        return instancia;
     }
 
     // Array primitivo empaquetado en hex little-endian (binario Unity); null si no cuadra.

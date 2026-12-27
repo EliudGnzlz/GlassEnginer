@@ -1336,6 +1336,70 @@ pub unsafe extern "C" fn animator_get_param(
     }
 }
 
+/// Fija un parámetro vector (`Animator.SetVector`): almacén propio
+/// por entidad. `BRIDGE_OK` si la entidad tiene Animator,
+/// `BRIDGE_ERR_NOT_FOUND` si no, `BRIDGE_ERR_NULL_PTR` si el nombre
+/// es nulo.
+#[no_mangle]
+/// # Safety
+/// `name` debe ser null o apuntar a una cadena C válida
+/// (terminada en nulo, en UTF-8) y legible durante la llamada;
+/// la función comprueba el null.
+pub unsafe extern "C" fn animator_set_vector(
+    entity_id: u64,
+    name: *const c_char,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> i32 {
+    if name.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let param = match unsafe { CStr::from_ptr(name) }.to_str() {
+        Ok(s) => s,
+        Err(_) => return BRIDGE_ERR_BRIDGE,
+    };
+    if crate::bridge::animator_set_vector(entity_id, param, [x, y, z]) {
+        BRIDGE_OK
+    } else {
+        BRIDGE_ERR_NOT_FOUND
+    }
+}
+
+/// Lee un parámetro vector (`Animator.GetVector`) en `out_xyz`
+/// (3 f32). `BRIDGE_ERR_NOT_FOUND` si la entidad no tiene Animator
+/// o el parámetro nunca se fijó; `BRIDGE_ERR_NULL_PTR` si algún
+/// puntero es nulo.
+#[no_mangle]
+/// # Safety
+/// `name` debe ser null o cadena C válida legible durante la
+/// llamada. `out_xyz` debe ser null o apuntar a 3 `f32` válidos,
+/// alineados y escribibles. La función comprueba ambos null.
+pub unsafe extern "C" fn animator_get_vector(
+    entity_id: u64,
+    name: *const c_char,
+    out_xyz: *mut f32,
+) -> i32 {
+    if name.is_null() || out_xyz.is_null() {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let param = match unsafe { CStr::from_ptr(name) }.to_str() {
+        Ok(s) => s,
+        Err(_) => return BRIDGE_ERR_BRIDGE,
+    };
+    match crate::bridge::animator_get_vector(entity_id, param) {
+        Some(v) => {
+            unsafe {
+                *out_xyz = v[0];
+                *out_xyz.add(1) = v[1];
+                *out_xyz.add(2) = v[2];
+            }
+            BRIDGE_OK
+        }
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
 /// Pone a 0.0 un parámetro del controlador (`Animator.ResetTrigger`). No
 /// pasa por `animator_set_param`, porque allí kind 2 siempre guarda 1.0.
 /// Devuelve `BRIDGE_OK` si el parámetro estaba fijado o está declarado, y

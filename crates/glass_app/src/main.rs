@@ -1698,6 +1698,32 @@ impl SceneBridge for EngineSceneBridge {
         ctrl.param(param).map(|p| p.default)
     }
 
+    /// `Animator.SetVector` de C#: almacén vector propio por
+    /// entidad (el controlador no declara vectores). Como los
+    /// escalares, fijar crea la entrada; sin Animator, `false`.
+    fn animator_set_vector(&self, entity_id: u64, param: &str, value: [f32; 3]) -> bool {
+        let mut state = match self.scene_state.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(ent) = state.get_entity_mut(entity_id) else {
+            return false;
+        };
+        let Some(animator) = ent.animator.as_mut() else {
+            return false;
+        };
+        animator.params_vector.insert(param.to_string(), value);
+        true
+    }
+
+    /// `Animator.GetVector` de C#: valor fijado o `None` si nunca
+    /// se fijó o la entidad no tiene Animator.
+    fn animator_get_vector(&self, entity_id: u64, param: &str) -> Option<[f32; 3]> {
+        let state = self.scene_state.lock().ok()?;
+        let ent = state.get_entity(entity_id)?;
+        ent.animator.as_ref()?.params_vector.get(param).copied()
+    }
+
     /// `Animator.ResetTrigger` de C# (PE-2): pone a 0.0 un parámetro
     /// fijado; uno declarado y sin fijar ya vale su default (no-op). Uno no
     /// declarado y sin fijar devuelve `false` sin insertar nada.
@@ -24198,6 +24224,18 @@ mod tests_animator_read {
             assert_eq!(bridge.animator_get_param(9001, "Trig"), Some(0.0));
             assert!(!bridge.animator_reset_trigger(9001, "NoExiste"));
             assert_eq!(bridge.animator_get_param(9001, "NoExiste"), None);
+
+            // Vector: ida y vuelta por entidad, aislamiento entre
+            // entidades y sin Animator no se crea nada.
+            assert_eq!(bridge.animator_get_vector(9001, "blinkTarget"), None);
+            assert!(bridge.animator_set_vector(9001, "blinkTarget", [1.0, 2.0, 3.0]));
+            assert_eq!(
+                bridge.animator_get_vector(9001, "blinkTarget"),
+                Some([1.0, 2.0, 3.0])
+            );
+            assert_eq!(bridge.animator_get_vector(9003, "blinkTarget"), None);
+            assert!(!bridge.animator_set_vector(9002, "blinkTarget", [9.0, 9.0, 9.0]));
+            assert_eq!(bridge.animator_get_vector(9002, "blinkTarget"), None);
 
             // PE-3: nombres y relojes; la duración del estado se deriva
             // del clip (Idle = 2 s), no es 0.

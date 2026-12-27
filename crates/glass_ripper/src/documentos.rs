@@ -67,13 +67,111 @@ fn parsear_cuerpo(cuerpo: &str) -> (String, Value) {
 }
 
 fn documento(cab: (i32, i64, bool), cuerpo: &str) -> DocumentoUnity {
-    let (nombre, valor) = parsear_cuerpo(cuerpo);
+    let (nombre, mut valor) = parsear_cuerpo(cuerpo);
+    expandir_referencias_serializadas(&mut valor);
     DocumentoUnity {
         clase: cab.0,
         file_id: cab.1,
         stripped: cab.2,
         valor,
         nombre,
+    }
+}
+
+
+/// Expande el registro `references` de `[SerializeReference]` de
+/// UnityYAML: el documento guarda los campos como `{rid: N}` y el
+/// registro `references.RefIds` trae por rid el tipo concreto
+/// (`{class, ns, asm}`) y los datos. Sin expandir, el campo viajaba
+/// como `{rid}` pelado y el runtime creaba la instancia vacía o
+/// rechazaba el tipo abstracto: un grafo con parámetros
+/// polimórficos nacía sin parámetros. La expansión deja la misma
+/// forma que decodifica el ripper binario
+/// (`{rid, type: {class, ns, asm}, data: {...}}`), recursiva en
+/// `data` (un referenciado puede contener otros), y retira la clave
+/// `references` para que no viaje como campo del script. `rid < 0`
+/// o rid sin entrada en el registro es referencia nula
+/// (`data: null`), como en Unity. El rid se conserva: la identidad
+/// compartida (dos campos con el mismo rid = misma instancia) la
+/// restaura el runtime con su caché por rid. Un ciclo de
+/// referenciados se corta al tope de profundidad dejando el
+/// `{rid}` sin expandir, que el runtime resuelve contra su caché
+/// o deja en null con aviso: nunca recursión infinita.
+fn expandir_referencias_serializadas(valor: &mut Value) {
+    let Some(mapa) = valor.as_mapping_mut() else {
+        return;
+    };
+    let Some(registro) = mapa.remove(Value::String("references".to_string())) else {
+        return;
+    };
+    let mut entradas: std::collections::HashMap<i64, (Value, Value)> =
+        std::collections::HashMap::new();
+    if let Some(ref_ids) = campo(&registro, "RefIds").and_then(Value::as_sequence) {
+        for entrada in ref_ids {
+            let Some(rid) = entero_de(entrada, "rid") else {
+                continue;
+            };
+            let tipo = campo(entrada, "type").cloned().unwrap_or(Value::Null);
+            let datos = campo(entrada, "data").cloned().unwrap_or(Value::Null);
+            entradas.insert(rid, (tipo, datos));
+        }
+    }
+    if entradas.is_empty() {
+        return;
+    }
+    expandir_valor(valor, &entradas, 0);
+}
+
+/// Tope de expansión de referenciados anidados (ciclos incluidos).
+const PROF_MAX_REFERENCIADO: usize = 64;
+
+fn expandir_valor(
+    valor: &mut Value,
+    entradas: &std::collections::HashMap<i64, (Value, Value)>,
+    prof: usize,
+) {
+    match valor {
+        Value::Sequence(seq) => {
+            for item in seq.iter_mut() {
+                expandir_valor(item, entradas, prof);
+            }
+        }
+        Value::Mapping(mapa) => {
+            // Campo referenciado: mapa con la única clave `rid`.
+            if mapa.len() == 1 {
+                if let Some(rid) = mapa
+                    .get(Value::String("rid".to_string()))
+                    .and_then(entero_valor)
+                {
+                    if prof >= PROF_MAX_REFERENCIADO {
+                        return;
+                    }
+                    let (tipo, mut datos) = if rid < 0 {
+                        (Value::Null, Value::Null)
+                    } else {
+                        match entradas.get(&rid) {
+                            Some((t, d)) => (t.clone(), d.clone()),
+                            None => (Value::Null, Value::Null),
+                        }
+                    };
+                    expandir_valor(&mut datos, entradas, prof + 1);
+                    let mut sobre = serde_yaml::Mapping::new();
+                    sobre.insert(
+                        Value::String("rid".to_string()),
+                        Value::Number(rid.into()),
+                    );
+                    sobre.insert(Value::String("type".to_string()), tipo);
+                    sobre.insert(Value::String("data".to_string()), datos);
+                    *valor = Value::Mapping(sobre);
+                    return;
+                }
+            }
+            for (_, v) in mapa.iter_mut() {
+                expandir_valor(v, entradas, prof);
+            }
+        }
+        Value::Tagged(t) => expandir_valor(&mut t.value, entradas, prof),
+        _ => {}
     }
 }
 
@@ -366,6 +464,57 @@ MeshRenderer:
             Some("12345678901234567890123456789012")
         );
         assert_eq!(malla.tipo, 3);
+    }
+
+
+    #[test]
+    fn expande_referencias_serializadas() {
+        // Grafo tipo Unity: parámetros polimórficos [SerializeReference]
+        // como {rid} + registro references.RefIds con tipo y datos.
+        let texto = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!114 &100\nMonoBehaviour:\n  m_Name: Grafo\n  m_Parametros:\n  - rid: 11\n  - rid: 12\n  - rid: -2\n  - rid: 99\n  m_Compartido: {rid: 11}\n  references:\n    version: 2\n    RefIds:\n    - rid: 11\n      type: {class: ParametroVector, ns: Juego.Grafo, asm: Assembly-CSharp}\n      data:\n        m_Nombre: blinkTarget\n        m_Valor: {x: 1, y: 2, z: 3}\n        m_Hijo: {rid: 12}\n    - rid: 12\n      type: {class: ParametroTrigger, ns: Juego.Grafo, asm: Assembly-CSharp}\n      data:\n        m_Nombre: blink\n";
+        let docs = partir_documentos(texto);
+        assert_eq!(docs.len(), 1);
+        let v = &docs[0].valor;
+        // El registro no viaja como campo.
+        assert!(campo(v, "references").is_none());
+        let params = campo(v, "m_Parametros")
+            .and_then(Value::as_sequence)
+            .unwrap();
+        assert_eq!(params.len(), 4);
+        // Vector expandido con tipo y datos, hijo anidado expandido.
+        let p0 = &params[0];
+        assert_eq!(entero_de(p0, "rid"), Some(11));
+        assert_eq!(
+            campo(p0, "type").and_then(|t| texto_de(t, "class")).as_deref(),
+            Some("ParametroVector")
+        );
+        let datos = campo(p0, "data").unwrap();
+        assert_eq!(texto_de(datos, "m_Nombre").as_deref(), Some("blinkTarget"));
+        assert_eq!(
+            campo(datos, "m_Valor").and_then(vec3),
+            Some([1.0, 2.0, 3.0])
+        );
+        let hijo = campo(datos, "m_Hijo").unwrap();
+        assert_eq!(
+            campo(hijo, "type").and_then(|t| texto_de(t, "class")).as_deref(),
+            Some("ParametroTrigger")
+        );
+        // rid -2 y rid sin entrada: referencia nula explícita.
+        assert!(campo(&params[2], "data").is_some_and(Value::is_null));
+        assert!(campo(&params[3], "data").is_some_and(Value::is_null));
+        // Compartido: mismo rid conservado para la identidad runtime.
+        assert_eq!(
+            campo(v, "m_Compartido").and_then(|c| entero_de(c, "rid")),
+            Some(11)
+        );
+    }
+
+    #[test]
+    fn referencias_ciclicas_no_cuelgan() {
+        let texto = "--- !u!114 &100\nMonoBehaviour:\n  m_Raiz: {rid: 1}\n  references:\n    version: 2\n    RefIds:\n    - rid: 1\n      type: {class: Nodo, ns: Juego, asm: Assembly-CSharp}\n      data:\n        m_Siguiente: {rid: 1}\n";
+        let docs = partir_documentos(texto);
+        assert_eq!(docs.len(), 1);
+        assert!(campo(&docs[0].valor, "m_Raiz").is_some());
     }
 
     #[test]

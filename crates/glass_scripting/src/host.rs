@@ -389,6 +389,14 @@ type InitAnimatorStateBridgeFn = unsafe extern "system" fn(
     *const c_void, // animator_has_controller
 );
 
+/// Puente de parámetros vector del Animator (`Animator.SetVector/
+/// GetVector`, obsoletos en Unity pero vivos en paquetes): export
+/// NUEVO y separado, como los demás.
+type InitAnimatorVectorBridgeFn = unsafe extern "system" fn(
+    *const c_void, // animator_set_vector
+    *const c_void, // animator_get_vector
+);
+
 /// Puente de luces (bloque de luces): entrega a C# los callbacks para
 /// cambiar el color y la intensidad de la luz de una entidad
 /// (`Light.color`, `Light.intensity`). Export NUEVO y separado, como los
@@ -799,6 +807,10 @@ type CanvasDdolProbeFn = unsafe extern "system" fn(i32, u64, u64, u64, *mut u8, 
 /// búfer. Solo responde con GLASS_LAYOUT_DORADO=1 en el entorno;
 /// sin él devuelve error. Opcional.
 type LayoutDoradoProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
+/// AbiertosProbeRun(búfer, capacidad) -> i32: JSON de la sonda E2E
+/// del bloque abiertos (grafo/arma SerializeReference, vector
+/// Animator, cursor). Solo responde con GLASS_ABIERTOS=1. Opcional.
+type AbiertosProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// InitCanvasPhaseBridge(): anuncio de handshake al inicializar —
 /// este motor llama a CanvasUpdatePhase cada frame pintado, así
 /// que el tick Play de la fachada deja de drenar (sin doble
@@ -1011,6 +1023,8 @@ pub struct ScriptHost {
     canvas_ddol_probe_fn: Option<CanvasDdolProbeFn>,
     /// Opcional (layout-ui): sonda E2E dorada gated por entorno.
     layout_dorado_probe_fn: Option<LayoutDoradoProbeFn>,
+    /// Opcional (bloque abiertos): sonda E2E gated por entorno.
+    abiertos_probe_fn: Option<AbiertosProbeFn>,
     contact_event_fn: Option<DispatchContactEventFn>,
     anim_event_fn: Option<DispatchAnimEventFn>,
     state_event_fn: Option<DispatchStateEventFn>,
@@ -1134,6 +1148,7 @@ impl ScriptHost {
             canvas_update_phase_fn: None,
             canvas_ddol_probe_fn: None,
             layout_dorado_probe_fn: None,
+            abiertos_probe_fn: None,
             contact_event_fn: None,
             anim_event_fn: None,
             state_event_fn: None,
@@ -1680,6 +1695,28 @@ impl ScriptHost {
             log::warn!(
                 "Los lectores de estado del Animator no estaran disponibles: el ensamblado managed \
                  no exporta InitAnimatorStateBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente de parámetros vector del Animator: opcional como
+        // los demás; sin export, SetVector/GetVector devuelven -4.
+        if let Ok(init_vector_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitAnimatorVectorBridgeFn>(
+                bridge_type,
+                pdcstr!("InitAnimatorVectorBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# Animator Vector FFI...");
+            unsafe {
+                init_vector_fn(
+                    crate::bindings::animator_set_vector as *const c_void,
+                    crate::bindings::animator_get_vector as *const c_void,
+                );
+            }
+        } else {
+            log::warn!(
+                "Animator.SetVector/GetVector no estaran disponibles: el ensamblado managed \
+                 no exporta InitAnimatorVectorBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 
@@ -2798,6 +2835,13 @@ impl ScriptHost {
             )
             .ok()
             .map(|f| *f);
+        self.abiertos_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<AbiertosProbeFn>(
+                bridge_type,
+                pdcstr!("AbiertosProbeRun"),
+            )
+            .ok()
+            .map(|f| *f);
         // Domain reload equivalente (frente 3): resolución tolerante
         // — una fachada anterior no lo exporta y los estáticos de
         // usuario sobreviven entre Play y Play, declarado aquí.
@@ -3274,6 +3318,13 @@ impl ScriptHost {
     /// sonda está gated y no responde en uso normal).
     pub fn layout_dorado_probe(&mut self) -> Option<String> {
         let f = self.layout_dorado_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
+    }
+
+    /// JSON de la sonda E2E del bloque abiertos (valores medidos
+    /// en C#). `None` sin export o sin GLASS_ABIERTOS=1.
+    pub fn abiertos_probe(&mut self) -> Option<String> {
+        let f = self.abiertos_probe_fn?;
         leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 

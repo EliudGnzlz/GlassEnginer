@@ -4298,6 +4298,12 @@ pub struct AnimatorData {
     /// Valores de los parámetros (bool/trigger como 0..1).
     #[serde(skip)]
     pub params: std::collections::HashMap<String, f32>,
+    /// Parámetros vector (`Animator.SetVector/GetVector` de Unity,
+    /// obsoletos pero vivos en paquetes importados): el controlador
+    /// no los declara (el enum de tipos no tiene vector), así que
+    /// viven en su propio almacén por entidad, como los escalares.
+    #[serde(skip)]
+    pub params_vector: std::collections::HashMap<String, [f32; 3]>,
     /// Petición pendiente de salto de estado (Play/CrossFade con controlador):
     /// (nombre_estado, duración_fundido). La consume `advance`.
     #[serde(skip)]
@@ -4330,6 +4336,7 @@ impl Default for AnimatorData {
             fade_duration: 0.0,
             fade_elapsed: 0.0,
             params: std::collections::HashMap::new(),
+            params_vector: std::collections::HashMap::new(),
             pending_play: None,
             pending_free_crossfade: None,
             blend_times: std::collections::HashMap::new(),

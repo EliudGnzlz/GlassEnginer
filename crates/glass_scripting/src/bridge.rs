@@ -191,6 +191,19 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Fija un parámetro vector (`Animator.SetVector`): almacén
+    /// propio por entidad, el controlador no declara vectores.
+    /// Por defecto no hace nada, como `animator_set_param`.
+    fn animator_set_vector(&self, _entity_id: u64, _param: &str, _value: [f32; 3]) -> bool {
+        false
+    }
+
+    /// Lee un parámetro vector (`Animator.GetVector`): `None` si la
+    /// entidad no existe, no tiene Animator o nunca se fijó.
+    fn animator_get_vector(&self, _entity_id: u64, _param: &str) -> Option<[f32; 3]> {
+        None
+    }
+
     /// Lee un parámetro del controlador (PE-2): el valor del almacén; si
     /// no está fijado pero el controlador lo declara, su `default`. `None`
     /// si la entidad no existe, no tiene Animator o el parámetro no existe.
@@ -1582,6 +1595,24 @@ pub(crate) fn animator_crossfade(entity_id: u64, name: &str, fade: f32) -> bool 
 /// Tiempos y duraciones en segundos.
 pub type AnimatorStateClocks = (f32, f32, f32, f32, bool, f32, f32);
 
+/// Fija un parámetro vector a través del puente activo.
+pub(crate) fn animator_set_vector(entity_id: u64, param: &str, value: [f32; 3]) -> bool {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.animator_set_vector(entity_id, param, value)
+    } else {
+        false
+    }
+}
+
+/// Lee un parámetro vector a través del puente activo; sin puente, `None`.
+pub(crate) fn animator_get_vector(entity_id: u64, param: &str) -> Option<[f32; 3]> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.animator_get_vector(entity_id, param)
+    } else {
+        None
+    }
+}
+
 /// Lee un parámetro del controlador (PE-2) a través del puente activo;
 /// sin puente, `None`.
 pub(crate) fn animator_get_param(entity_id: u64, param: &str) -> Option<f32> {
@@ -2760,9 +2791,41 @@ static CURSOR_OBS: std::sync::Mutex<CursorObservabilidad> =
         eventos_movimiento: 0,
     });
 
+/// Línea de log exacta del estado del cursor: los mismos campos
+/// que el MCP `glass_input_state`, para que una pasada limpia se
+/// transcriba del log sin abrir el MCP. `visible` es comandada
+/// (winit no la confirma) y se nombra así.
+pub fn linea_log_cursor(obs: &CursorObservabilidad) -> String {
+    let modo = |m: i32| match m {
+        1 => "locked",
+        2 => "confined",
+        _ => "none",
+    };
+    format!(
+        "Cursor: requested_mode={} requested_visible={} effective_mode={} commanded_visible={} grab_actual={} grab_error={} mismatch={} released_by_escape={} window_focused={} last_reason={}",
+        modo(obs.solicitado_modo),
+        obs.solicitado_visible,
+        modo(obs.efectivo_modo),
+        obs.visible_comandado,
+        obs.grab_actual.map(modo).unwrap_or("unknown"),
+        obs.grab_error.as_deref().unwrap_or("-"),
+        obs.mismatch(),
+        obs.liberado_escape,
+        match obs.ventana_enfocada {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "unknown",
+        },
+        obs.ultimo_motivo,
+    )
+}
+
+static CURSOR_LOG_ULTIMA: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Publica el estado observable; los contadores solo suben cuando
 /// el foco o el grab cambian de verdad (publicar cada frame el
-/// mismo estado no los infla).
+/// mismo estado no los infla). Al cambiar la tupla de estado se
+/// loguea la línea exacta una sola vez (sin spam por frame).
 pub fn publicar_cursor_observabilidad(mut nueva: CursorObservabilidad) {
     if let Ok(mut actual) = CURSOR_OBS.lock() {
         nueva.cambios_foco = actual.cambios_foco
@@ -2772,7 +2835,14 @@ pub fn publicar_cursor_observabilidad(mut nueva: CursorObservabilidad) {
             );
         nueva.cambios_grab = actual.cambios_grab
             + u64::from(actual.grab_actual != nueva.grab_actual);
-        *actual = nueva;
+        *actual = nueva.clone();
+    }
+    let linea = linea_log_cursor(&nueva);
+    if let Ok(mut ultima) = CURSOR_LOG_ULTIMA.lock() {
+        if ultima.as_deref() != Some(linea.as_str()) {
+            log::info!("{linea}");
+            *ultima = Some(linea);
+        }
     }
 }
 
@@ -2907,6 +2977,19 @@ mod cursor_observabilidad_tests {
         assert!(!obs(Some(1), Some(true)).mismatch());
         // Grab desconocido (foco perdido) también es mismatch.
         assert!(obs(None, Some(false)).mismatch());
+    }
+
+    #[test]
+    fn linea_log_cursor_campos_exactos() {
+        assert_eq!(
+            linea_log_cursor(&obs(Some(1), Some(true))),
+            "Cursor: requested_mode=locked requested_visible=false effective_mode=locked commanded_visible=false grab_actual=locked grab_error=- mismatch=false released_by_escape=false window_focused=true last_reason=test"
+        );
+        let caida = linea_log_cursor(&obs(Some(2), Some(false)));
+        assert!(caida.contains("grab_actual=confined"), "{caida}");
+        assert!(caida.contains("mismatch=true"), "{caida}");
+        assert!(caida.contains("window_focused=false"), "{caida}");
+        assert!(linea_log_cursor(&obs(None, None)).contains("grab_actual=unknown"));
     }
 
     #[test]

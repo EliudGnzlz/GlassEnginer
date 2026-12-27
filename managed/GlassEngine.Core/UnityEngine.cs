@@ -6002,6 +6002,67 @@ private int _layer;
         public bool GetBool(int id) => LeerParametro(nameof(GetBool), id) != 0f;
 
         /// <summary>
+        /// Fija un parámetro vector (API obsoleta en Unity, viva en
+        /// paquetes importados). El controlador no declara vectores
+        /// (el enum de tipos no tiene vector), así que el valor vive
+        /// en el almacén vector nativo de la entidad, como los
+        /// escalares viven en el suyo. Registra el nombre para que
+        /// la forma por hash resuelva.
+        /// </summary>
+        public void SetVector(string name, Vector3 value)
+        {
+            StringToHash(name);
+            int rc = RuntimeBridge.AnimatorSetVector(EntityId, name, value.x, value.y, value.z);
+            if (rc != 0)
+                Debug.LogError($"[Animator] SetVector('{name}') devolvió {rc} en la entidad {EntityId}.");
+        }
+
+        /// <summary>Fija un parámetro vector por hash (ver <see cref="StringToHash"/>).</summary>
+        public void SetVector(int id, Vector3 value)
+        {
+            if (!ResolverNombreHash(id, out string? nombre) || nombre is null)
+            {
+                AvisarHashSinNombre(nameof(SetVector), id);
+                return;
+            }
+            int rc = RuntimeBridge.AnimatorSetVector(EntityId, nombre, value.x, value.y, value.z);
+            if (rc != 0)
+                Debug.LogError($"[Animator] SetVector({id} '{nombre}') devolvió {rc} en la entidad {EntityId}.");
+        }
+
+        /// <summary>
+        /// Lee un parámetro vector; si nunca se fijó, avisa y
+        /// devuelve <see cref="Vector3.zero"/>, como Unity con un
+        /// parámetro inexistente.
+        /// </summary>
+        public Vector3 GetVector(string name)
+        {
+            StringToHash(name);
+            int rc = RuntimeBridge.AnimatorGetVector(EntityId, name,
+                out float x, out float y, out float z);
+            if (rc == 0)
+                return new Vector3(x, y, z);
+            Debug.LogWarning($"[Animator] GetVector('{name}') devolvió {rc} en la entidad {EntityId}; se devuelve Vector3.zero.");
+            return Vector3.zero;
+        }
+
+        /// <summary>Lee un parámetro vector por hash (ver <see cref="StringToHash"/>).</summary>
+        public Vector3 GetVector(int id)
+        {
+            if (!ResolverNombreHash(id, out string? nombre) || nombre is null)
+            {
+                AvisarHashSinNombre(nameof(GetVector), id);
+                return Vector3.zero;
+            }
+            int rc = RuntimeBridge.AnimatorGetVector(EntityId, nombre,
+                out float x, out float y, out float z);
+            if (rc == 0)
+                return new Vector3(x, y, z);
+            Debug.LogWarning($"[Animator] GetVector({id} '{nombre}') devolvió {rc} en la entidad {EntityId}; se devuelve Vector3.zero.");
+            return Vector3.zero;
+        }
+
+        /// <summary>
         /// Número de parámetros declarados por el controlador (0 sin
         /// controlador o si el puente no está conectado).
         /// </summary>

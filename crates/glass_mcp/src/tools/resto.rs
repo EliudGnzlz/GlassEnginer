@@ -872,6 +872,34 @@ fn handler_glass_get_input_axes(_ctx: &mut ToolCtx<'_>) -> McpResponse {
     )
 }
 
+/// Bloque cursor de `glass_input_state`: campos exactos que la
+/// pasada limpia transcribe (pedido vs efectivo vs grab real,
+/// visible comandada, foco y contadores winit).
+fn cursor_json(cur: &glass_scripting::bridge::CursorObservabilidad) -> Value {
+    let nombre_modo = |m: i32| match m {
+        1 => "locked",
+        2 => "confined",
+        _ => "none",
+    };
+    json!({
+        "requested_mode": nombre_modo(cur.solicitado_modo),
+        "requested_visible": cur.solicitado_visible,
+        "effective_mode": nombre_modo(cur.efectivo_modo),
+        "commanded_visible": cur.visible_comandado,
+        "grab_actual": cur.grab_actual.map(nombre_modo),
+        "grab_error": cur.grab_error,
+        "mismatch": cur.mismatch(),
+        "released_by_escape": cur.liberado_escape,
+        "window_focused": cur.ventana_enfocada,
+        "focus_changes": cur.cambios_foco,
+        "winit_keyboard_events": cur.eventos_teclado,
+        "winit_mouse_button_events": cur.eventos_raton,
+        "winit_mouse_motion_events": cur.eventos_movimiento,
+        "grab_changes": cur.cambios_grab,
+        "last_reason": cur.ultimo_motivo,
+    })
+}
+
 fn handler_glass_input_state(_ctx: &mut ToolCtx<'_>) -> McpResponse {
     let st = glass_scripting::get_input_state();
     let nombres = |mask: [u64; 2]| -> Vec<&'static str> {
@@ -894,29 +922,8 @@ fn handler_glass_input_state(_ctx: &mut ToolCtx<'_>) -> McpResponse {
         })
         .collect();
     let cur = glass_scripting::bridge::cursor_observabilidad();
-    let nombre_modo = |m: i32| match m {
-        1 => "locked",
-        2 => "confined",
-        _ => "none",
-    };
     let texto = serde_json::to_string_pretty(&json!({
-        "cursor": {
-            "requested_mode": nombre_modo(cur.solicitado_modo),
-            "requested_visible": cur.solicitado_visible,
-            "effective_mode": nombre_modo(cur.efectivo_modo),
-            "commanded_visible": cur.visible_comandado,
-            "grab_actual": cur.grab_actual.map(nombre_modo),
-            "grab_error": cur.grab_error,
-            "mismatch": cur.mismatch(),
-            "released_by_escape": cur.liberado_escape,
-            "window_focused": cur.ventana_enfocada,
-            "focus_changes": cur.cambios_foco,
-            "winit_keyboard_events": cur.eventos_teclado,
-            "winit_mouse_button_events": cur.eventos_raton,
-            "winit_mouse_motion_events": cur.eventos_movimiento,
-            "grab_changes": cur.cambios_grab,
-            "last_reason": cur.ultimo_motivo,
-        },
+        "cursor": cursor_json(&cur),
         "move_x": st.move_x,
         "move_z": st.move_z,
         "jump": st.jump,
@@ -1401,3 +1408,56 @@ pub static DEFS_RESTO: &[ToolDef] = &[
         orden: 57,
     },
 ];
+
+
+#[cfg(test)]
+mod cursor_json_tests {
+    use super::cursor_json;
+    use glass_scripting::bridge::CursorObservabilidad;
+    use serde_json::json;
+
+    #[test]
+    fn cursor_json_campos_exactos() {
+        let obs = CursorObservabilidad {
+            solicitado_modo: 1,
+            solicitado_visible: false,
+            efectivo_modo: 1,
+            visible_comandado: false,
+            grab_actual: Some(2),
+            grab_error: Some("Locked no disponible; Confined".to_string()),
+            liberado_escape: false,
+            ventana_enfocada: Some(true),
+            cambios_foco: 3,
+            cambios_grab: 2,
+            ultimo_motivo: "aplicado".to_string(),
+            eventos_teclado: 10,
+            eventos_raton: 4,
+            eventos_movimiento: 99,
+        };
+        assert_eq!(
+            cursor_json(&obs),
+            json!({
+                "requested_mode": "locked",
+                "requested_visible": false,
+                "effective_mode": "locked",
+                "commanded_visible": false,
+                "grab_actual": "confined",
+                "grab_error": "Locked no disponible; Confined",
+                "mismatch": true,
+                "released_by_escape": false,
+                "window_focused": true,
+                "focus_changes": 3,
+                "winit_keyboard_events": 10,
+                "winit_mouse_button_events": 4,
+                "winit_mouse_motion_events": 99,
+                "grab_changes": 2,
+                "last_reason": "aplicado",
+            })
+        );
+        // Sin aplicar: grab/foco desconocidos son null, no "none".
+        let v = cursor_json(&CursorObservabilidad::default());
+        assert_eq!(v["grab_actual"], json!(null));
+        assert_eq!(v["window_focused"], json!(null));
+        assert_eq!(v["requested_mode"], json!("none"));
+    }
+}
