@@ -122,6 +122,13 @@ fn lineal_a_srgb_byte(l: f32) -> u8 {
     lut_lineal_a_srgb()[indice]
 }
 
+/// Lightmaps importados listos para subir: capas del atlas y
+/// (entidad, ST, capa) por entidad con lightmap.
+type LightmapsImportados = Option<(
+    Vec<glass_renderer::mesh::GltfImageData>,
+    Vec<(u64, [f32; 4], u32)>,
+)>;
+
 /// Lightmaps importados de la escena (entidades con
 /// `mesh.lightmap`): decodifica TODOS los atlas referenciados
 /// (EXR half/PIZ o PNG), los normaliza a un tamaño común con
@@ -131,10 +138,7 @@ fn lineal_a_srgb_byte(l: f32) -> u8 {
 pub fn load_imported_lightmaps(
     entities: &[glass_core::scene::EntityData],
     raiz_proyecto: Option<&std::path::Path>,
-) -> Option<(
-    Vec<glass_renderer::mesh::GltfImageData>,
-    Vec<(u64, [f32; 4], u32)>,
-)> {
+) -> LightmapsImportados {
     // Atlas únicos en orden de índice Unity y ruta: capa estable.
     let mut atlas_unicos: Vec<(i32, String)> = Vec::new();
     for e in entities {
@@ -171,8 +175,8 @@ pub fn load_imported_lightmaps(
                     let (w, h) = (img.width(), img.height());
                     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
                     for px in img.pixels() {
-                        for ch in 0..3 {
-                            rgba.push(lineal_a_srgb_byte(px.0[ch]));
+                        for &canal in &px.0[..3] {
+                            rgba.push(lineal_a_srgb_byte(canal));
                         }
                         rgba.push(255);
                     }
@@ -210,11 +214,9 @@ pub fn load_imported_lightmaps(
         rutas.iter().map(&decodificar).collect()
     };
     let (mut max_w, mut max_h) = (0u32, 0u32);
-    for decodificado in &decodificados {
-        if let Some((w, h, _)) = decodificado {
-            max_w = max_w.max(*w);
-            max_h = max_h.max(*h);
-        }
+    for (w, h, _) in decodificados.iter().flatten() {
+        max_w = max_w.max(*w);
+        max_h = max_h.max(*h);
     }
     if atlas_ausentes > 0 {
         // Sin este aviso, una escena con lightmaps cuyos atlas no se

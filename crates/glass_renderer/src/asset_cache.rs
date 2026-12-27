@@ -27,6 +27,9 @@ pub struct DataUpload {
     pub command_pool: vk::CommandPool,
 }
 
+/// Cotas locales (min, max) de un objeto del modelo, si las tiene.
+pub type CotasObjeto = Option<([f32; 3], [f32; 3])>;
+
 pub struct AssetCache {
 /// Geometría CPU retenida de cada modelo importado (posiciones e
     /// índices, misma clave que `meshes`): la física la necesita para los
@@ -70,7 +73,7 @@ pub struct AssetCache {
     /// Cotas locales por objeto del modelo (mismo orden que `objects`):
     /// una entidad-nodo se recorta por SU objeto, no por el modelo
     /// entero (sin esto, en una escena importada nada se descartaba).
-    pub object_bounds: HashMap<String, Vec<Option<([f32; 3], [f32; 3])>>>,
+    pub object_bounds: HashMap<String, Vec<CotasObjeto>>,
     /// Texturas ya subidas a VRAM, por (clave de modelo, índice de imagen
     /// dentro del .glb): cada material puede usar una imagen distinta.
     pub textures: HashMap<(String, usize), GpuTexture>,

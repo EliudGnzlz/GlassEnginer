@@ -5423,16 +5423,17 @@ pub fn derivar_ui_desde_scripts(
             }
             "UnityEngine.UI.Button" => {
                 if e.ui_button.is_none() {
-                    let mut btn = UIButtonData::default();
-                    btn.interactable =
-                        bandera(campos.get("m_Interactable"), true);
-                    btn.transition = match num(campos.get("m_Transition"))
-                        .map(|n| n as i32)
-                    {
-                        Some(0) => "None".into(),
-                        Some(2) => "SpriteSwap".into(),
-                        Some(3) => "Animation".into(),
-                        _ => "ColorTint".into(),
+                    let mut btn = UIButtonData {
+                        interactable: bandera(campos.get("m_Interactable"), true),
+                        transition: match num(campos.get("m_Transition"))
+                            .map(|n| n as i32)
+                        {
+                            Some(0) => "None".into(),
+                            Some(2) => "SpriteSwap".into(),
+                            Some(3) => "Animation".into(),
+                            _ => "ColorTint".into(),
+                        },
+                        ..Default::default()
                     };
                     if let Some(cols) = campos.get("m_Colors") {
                         let mut bloque = UIColorBlockData::default();
@@ -5990,10 +5991,10 @@ impl SceneState {
         }
     }
 
-    /// Duplica una entidad con todo su subárbol: ids nuevos,
-    /// `parent`/`children` remapeados dentro de la copia y la raíz
-    /// copia como hermana de la original (mismo padre, registrada
-    /// en su lista de hijos). Devuelve el id de la raíz copia.
+    // Duplica una entidad con todo su subárbol: ids nuevos,
+    // `parent`/`children` remapeados dentro de la copia y la raíz
+    // copia como hermana de la original (mismo padre, registrada
+    // en su lista de hijos). Devuelve el id de la raíz copia.
 
 /// Remapea las referencias locales (`{"$ref": {"entity": id}}`) de los
 /// campos serializados de los scripts de una entidad clonada: sin esto
@@ -7572,10 +7573,13 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
         let mut escena_por_local: HashMap<(Option<u64>, u64), u64> = HashMap::new();
         // Vínculo vivo de cada raíz anidada de la escena, para no
         // descartarlo al copiarla del snapshot del asset exterior.
-        let mut vinculo_anidada: HashMap<
-            u64,
-            (Option<String>, Option<String>, Option<crate::prefab::PrefabOverrides>),
-        > = HashMap::new();
+        // Vínculo vivo de una raíz anidada: fuente, hash y overrides.
+        type VinculoAnidada = (
+            Option<String>,
+            Option<String>,
+            Option<crate::prefab::PrefabOverrides>,
+        );
+        let mut vinculo_anidada: HashMap<u64, VinculoAnidada> = HashMap::new();
         for n in &nodos_escena {
             let ambito = match n.padre {
                 None => None,
@@ -11401,8 +11405,10 @@ mod scene_index_tests {
         });
         let mut hijo = EntityData::new(2, "PhysicsRough".into(), vec![]);
         hijo.parent = Some(1);
-        let mut fisica = PhysicsData::default();
-        fisica.mesh_collider = MeshColliderMode::TriMesh;
+        let fisica = PhysicsData {
+            mesh_collider: MeshColliderMode::TriMesh,
+            ..PhysicsData::default()
+        };
         hijo.physics = Some(fisica);
         let mut entities = vec![padre, hijo];
         SceneState::reparar_mesh_collider_legado(&mut entities);

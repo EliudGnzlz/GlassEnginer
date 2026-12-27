@@ -176,12 +176,16 @@ pub type ClippedCaster<'a> = (
 /// matriz de modelo) y mallas con piel (malla + modelo + set de
 /// articulaciones de la entidad). La MVP de luz la compone el renderer
 /// con la VP fijada por `set_shadow_frame`.
+/// Proyector con piel: (malla, modelo, set de articulaciones, cotas).
+pub type SkinnedCaster<'a> =
+    (&'a GpuMesh, [f32; 16], vk::DescriptorSet, ([f32; 3], [f32; 3]));
+
 pub struct ShadowCasters<'a> {
     /// (malla, modelo, rangos a dibujar): `Some(rangos)` limita el
     /// pase a esos (first_index, index_count) — el nivel LOD activo
     /// (auditoría C3); `None` dibuja la malla entera.
     pub statics: &'a [StaticCaster<'a>],
-    pub skinned: &'a [(&'a GpuMesh, [f32; 16], vk::DescriptorSet, ([f32; 3], [f32; 3]))],
+    pub skinned: &'a [SkinnedCaster<'a>],
     /// Proyectores cuyo material es un grafo con pase Shadow (Fase 2S):
     /// (malla, matriz de modelo, nombre del grafo, set de texturas del
     /// grafo, umbral de recorte alfa si el grafo declara `alpha_clip`).
@@ -4948,8 +4952,8 @@ impl GlassRenderer {
         // shader muestrearía profundidad vieja (o sin inicializar) y
         // aparecerían sombras fantasma o cortes rectos sin geometría.
         if active {
-            for layer in 0..crate::shadow::SHADOW_CASCADES {
-                let light_vp = cascadas[layer].vp;
+            for (layer, cascada) in cascadas.iter().enumerate() {
+                let light_vp = cascada.vp;
                 let frustum_capa = glass_core::math::Frustum::from_view_proj(&light_vp);
                 unsafe { res.begin_pass_layer(&self.device, cmd, layer); }
                 self.record_casters(cmd, casters, res, light_vp, &frustum_capa);

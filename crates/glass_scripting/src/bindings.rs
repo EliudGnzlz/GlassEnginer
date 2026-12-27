@@ -221,7 +221,7 @@ pub unsafe extern "C" fn mesh_set_vertex_colors(
             unsafe { std::slice::from_raw_parts(addr as *const f32, count * 4) }
         };
         let colors: Vec<[f32; 4]> = floats
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|c| [c[0], c[1], c[2], c[3]])
             .collect();
         match crate::bridge::mesh_set_vertex_colors(entity_id, shared != 0, &colors) {
@@ -302,7 +302,8 @@ mod material_tests {
         let _g = MATERIAL_FFI_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         // El fake comparte el Arc para leer lo recibido tras registrar.
         let ultimo = std::sync::Arc::new(Mutex::new(None));
-        struct FakeArc(std::sync::Arc<Mutex<Option<(u64, bool, Vec<[f32; 4]>)>>>);
+        type UltimoMeshColors = std::sync::Arc<Mutex<Option<(u64, bool, Vec<[f32; 4]>)>>>;
+        struct FakeArc(UltimoMeshColors);
         impl crate::bridge::MeshBridge for FakeArc {
             fn mesh_set_vertex_colors(
                 &self,

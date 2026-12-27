@@ -293,7 +293,7 @@ pub fn documentos_binarios(bytes: &[u8]) -> Result<Vec<DocumentoUnity>, String> 
         const HEX: &[u8; 16] = b"0123456789abcdef";
         for &b in guid_bytes {
             // GUID canónico = nibble-swap de cada byte.
-            let canon = (b >> 4) | (b << 4);
+            let canon = b.rotate_left(4);
             guid.push(HEX[(canon >> 4) as usize] as char);
             guid.push(HEX[(canon & 0x0f) as usize] as char);
         }
@@ -1081,7 +1081,7 @@ fn es_pptr(nodo: &Nodo) -> bool {
 }
 
 fn leer_entero_de_nodo(nodo: &Nodo, lec: &mut Lector) -> Result<i64, String> {
-    let tam = tamano_primitivo(&nodo.tipo).unwrap_or_else(|| {
+    let tam = tamano_primitivo(&nodo.tipo).unwrap_or({
         if nodo.byte_size > 0 {
             nodo.byte_size as usize
         } else {
@@ -1561,7 +1561,7 @@ mod pruebas {
             self.u8(0);
         }
         fn alinear4(&mut self) {
-            while self.datos.len() % 4 != 0 {
+            while !self.datos.len().is_multiple_of(4) {
                 self.datos.push(0);
             }
         }
@@ -1628,7 +1628,7 @@ mod pruebas {
     }
 
     fn armar(version: u32, mut metadata: Vec<u8>, data: Vec<u8>) -> Vec<u8> {
-        while metadata.len() % 4 != 0 {
+        while !metadata.len().is_multiple_of(4) {
             metadata.push(0);
         }
         let cabecera_len = if version >= 22 { 48usize } else { 20usize };
@@ -1736,7 +1736,7 @@ mod pruebas {
         ];
         let mut guid_almacen = [0u8; 16];
         for (i, &b) in guid_canon.iter().enumerate() {
-            guid_almacen[i] = (b >> 4) | (b << 4);
+            guid_almacen[i] = b.rotate_left(4);
         }
         meta.bytes(&guid_almacen);
         meta.i32(3); // type externo
@@ -1806,7 +1806,7 @@ mod pruebas {
         guid_canon[8] = 0xf0; // builtin extra: 0000000000000000f000000000000000
         let mut guid_almacen = [0u8; 16];
         for (i, &b) in guid_canon.iter().enumerate() {
-            guid_almacen[i] = (b >> 4) | (b << 4);
+            guid_almacen[i] = b.rotate_left(4);
         }
         meta.bytes(&guid_almacen);
         meta.i32(3); // type externo
@@ -1819,7 +1819,7 @@ mod pruebas {
 
     fn campo<'a>(doc: &'a DocumentoUnity, clave: &str) -> Option<&'a Value> {
         match &doc.valor {
-            Value::Mapping(m) => m.get(&Value::String(clave.to_string())),
+            Value::Mapping(m) => m.get(Value::String(clave.to_string())),
             _ => None,
         }
     }
@@ -1871,9 +1871,9 @@ mod pruebas {
                 let ex = numero_flotante(1.0);
                 let ey = numero_flotante(2.0);
                 let ez = numero_flotante(3.0);
-                assert_eq!(m.get(&Value::String("x".to_string())), Some(&ex));
-                assert_eq!(m.get(&Value::String("y".to_string())), Some(&ey));
-                assert_eq!(m.get(&Value::String("z".to_string())), Some(&ez));
+                assert_eq!(m.get(Value::String("x".to_string())), Some(&ex));
+                assert_eq!(m.get(Value::String("y".to_string())), Some(&ey));
+                assert_eq!(m.get(Value::String("z".to_string())), Some(&ez));
             }
             _ => panic!("m_LocalPosition no es un mapa"),
         }
@@ -1903,7 +1903,7 @@ mod pruebas {
 
         let saved = campo(mat, "m_SavedProperties").expect("m_SavedProperties");
         let floats = match saved {
-            Value::Mapping(m) => m.get(&Value::String("m_Floats".to_string())),
+            Value::Mapping(m) => m.get(Value::String("m_Floats".to_string())),
             _ => None,
         }
         .expect("m_Floats");

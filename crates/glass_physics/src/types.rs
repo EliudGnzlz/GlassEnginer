@@ -138,12 +138,14 @@ pub fn collider_shape_for_builtin(
 /// glass_core, que llega descompuesto en nombre/tamaño/dirección
 /// para no acoplar este crate a la escena): el tamaño guardado es
 /// LOCAL y se escala por la escala mundial, como en Unity —
+///
 /// - Box: componente a componente.
 /// - Sphere: el radio por el eje mayor.
 /// - Capsule: la media altura por la escala de SU eje (el de
 ///   `direction`) y el radio por el mayor de los otros dos.
 /// - Cylinder (eje Y): media altura por |sy|, radio por el mayor
 ///   de |sx|/|sz|.
+///
 /// Con escala degenerada (algún eje en 0 o no finito) el tamaño se
 /// devuelve tal cual, como red de seguridad numérica. La física
 /// (glass_app) y el dibujo del editor (glass_editor) resuelven por

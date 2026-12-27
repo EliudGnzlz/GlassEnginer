@@ -77,6 +77,26 @@ use std::time::Instant;
 use std::collections::HashSet;
 use winit::application::ApplicationHandler;
 
+/// Registro de ScriptableObjects: (raíz VFS, mapa guid → ruta).
+type RegistroScriptableObjects =
+    Arc<Mutex<Option<(std::path::PathBuf, std::collections::HashMap<String, String>)>>>;
+/// Contenido `.so.json` cacheado por (raíz VFS, guid); `None` = fallo
+/// ya conocido.
+type CacheJsonScriptableObjects =
+    Arc<Mutex<std::collections::HashMap<(std::path::PathBuf, String), Option<String>>>>;
+/// Resultado de `actualizar_estados_ui`: (hover, estados, colores,
+/// instante).
+type ResultadoEstadosUi = (
+    Option<u64>,
+    std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
+    std::collections::HashMap<u64, [f32; 4]>,
+    std::time::Instant,
+);
+/// Info de la cámara de juego del frame: (id, posición, forward, fov,
+/// near, far, background, clear_flags, up).
+type InfoCamaraJuego =
+    Option<(u64, [f32; 3], [f32; 3], f32, f32, f32, [f32; 4], i32, [f32; 3])>;
+
 struct EngineSceneBridge {
     scene_state: Arc<Mutex<SceneState>>,
     /// Gestor de escenas compartido con el bucle principal.
@@ -132,11 +152,11 @@ struct EngineSceneBridge {
     /// (raíz VFS, mapa): si el proyecto abierto cambia, el registro
     /// del proyecto anterior no debe resolver GUIDs del nuevo
     /// (retest Lu FiringRange: prefabs os error 2 con registro viejo).
-    so_registry: Arc<Mutex<Option<(std::path::PathBuf, std::collections::HashMap<String, String>)>>>,
+    so_registry: RegistroScriptableObjects,
     /// Contenido del `.so.json` ya leído, por guid. También se cachea el
     /// fallo (`None`) para no releer el disco por cada campo que apunte
     /// al mismo asset ausente.
-    so_json_cache: Arc<Mutex<std::collections::HashMap<(std::path::PathBuf, String), Option<String>>>>,
+    so_json_cache: CacheJsonScriptableObjects,
 }
 /// Entrada de la tabla de handles del puente de materiales.
 #[derive(Debug, Clone)]
@@ -1777,10 +1797,7 @@ impl SceneBridge for EngineSceneBridge {
             Some(ctrl) => ctrl.parameters.len(),
             None => 0,
         };
-        Some(match i32::try_from(count) {
-            Ok(n) => n,
-            Err(_) => i32::MAX,
-        })
+        Some(i32::try_from(count).unwrap_or(i32::MAX))
     }
 
     /// `Animator.GetParameter(i)` de C# (PE-2): i-ésimo parámetro declarado,
@@ -5356,7 +5373,7 @@ impl Drop for GlassEngineApp {
         #[cfg(not(feature = "editor"))]
         if let Some(renderer) = &mut self.renderer {
             if let Ok(mut cache) = self.asset_cache.write() {
-                cache.destroy(&renderer.device, &mut *renderer.allocator.lock().unwrap());
+                cache.destroy(&renderer.device, &mut renderer.allocator.lock().unwrap());
             }
         }
 
@@ -5940,9 +5957,11 @@ fn render_ui_pase(
                 ancho_pantalla,
                 alto_pantalla,
                 canvas_fallback,
-                estado.ui_estados,
-                estado.ui_colores_boton,
-                estado.desplegable_abierto,
+                crate::ui_v2::EstadosLoteUi {
+                    estados: estado.ui_estados,
+                    colores: estado.ui_colores_boton,
+                    desplegable_abierto: estado.desplegable_abierto,
+                },
             ),
             Err(_) => Vec::new(),
         }
@@ -6377,9 +6396,11 @@ fn pase_canvas_camera(
                 doc,
                 rt_w as f32,
                 rt_h as f32,
-                ui.ui_estados,
-                ui.ui_colores_boton,
-                None,
+                crate::ui_v2::EstadosLoteUi {
+                    estados: ui.ui_estados,
+                    colores: ui.ui_colores_boton,
+                    desplegable_abierto: None,
+                },
             )
         };
         let rt = canvas_rts.get(&canvas_id).unwrap();
@@ -6488,14 +6509,16 @@ fn pase_canvas_world(
             // quad — un Canvas World hijo debe pintarse en su sitio de
             // mundo y seguir a su padre al moverse.
             let mundos = scene.compute_world_matrices();
-            let lista: Vec<(
+            type CanvasWorldActivo = (
                 usize,
                 u64,
                 String,
                 glass_core::CanvasData,
                 ([f32; 3], [f32; 4], [f32; 3]),
                 Option<glass_core::RectTransformData>,
-            )> = crate::ui_v2::canvases_activos(&scene.entities)
+            );
+            let lista: Vec<CanvasWorldActivo> =
+                crate::ui_v2::canvases_activos(&scene.entities)
                 .into_iter()
                 .filter(|(_, e)| {
                     e.canvas.as_ref().unwrap().render_mode == MODO_WORLD
@@ -9353,8 +9376,8 @@ fn lanzar_hub_al_salir() {
                 // Geometría CPU retenida (Fase 1.5): los
                 // colliders de malla la leen al reconstruir
                 // la física; sin esto se pierde al subir a GPU.
-                cache.insert_geometry(stem, &model);
-                self.upload_skin_if_any(renderer, vk_ctx, &mut alloc, &mut cache, &model, stem);
+                cache.insert_geometry(stem, model);
+                self.upload_skin_if_any(renderer, vk_ctx, &mut alloc, &mut cache, model, stem);
                 // Y las texturas GPU de todos los
                 // materiales: se resuben y los sets del
                 // modelo se reapuntan a las nuevas vistas.
@@ -9614,10 +9637,7 @@ fn lanzar_hub_al_salir() {
         let destino = match self.scene_state.lock() {
             Ok(scene) => {
                 let mut encontrado = None;
-                loop {
-                    let Some(ent) = scene.get_entity(id) else {
-                        break;
-                    };
+                while let Some(ent) = scene.get_entity(id) {
                     if ent.script_classes().iter().any(|clase| {
                         self.editor_layout
                             .inspector
@@ -12245,7 +12265,6 @@ let resueltos = if body.has_collider {
     /// `mem::take`, se consuma o no). Toma los campos por separado (no
     /// `&mut self`) porque `render_frame` ya presta `&mut self.renderer`
     /// en este punto (igual que `actualizar_estados_ui`).
-    #[allow(clippy::too_many_arguments)]
     fn actualizar_scrollrects(
         scene_state: &std::sync::Arc<std::sync::Mutex<SceneState>>,
         canvas_fallback: &std::collections::HashMap<u64, bool>,
@@ -12416,7 +12435,9 @@ let resueltos = if body.has_collider {
                 pulsado_punto,
             ) {
                 let canvas_id = *canvas_id;
-                let estado: Option<(u64, [f32; 2], [f32; 4], [f32; 4])> = (|| {
+                type EstadoArrastreScrollRect =
+                    Option<(u64, [f32; 2], [f32; 4], [f32; 4])>;
+                let estado: EstadoArrastreScrollRect = (|| {
                     let scene = scene_state.lock().ok()?;
                     let punto = crate::ui_v2::mapear_puntero_en_canvas(
                         &scene,
@@ -12466,8 +12487,9 @@ let resueltos = if body.has_collider {
                             *arrastre_scrollrect = Some((viewport, punto));
                             velocidad_scrollrect.insert(viewport, [0.0, 0.0]);
                         }
-                    } else if activo.is_some_and(|(id, _)| id == viewport) {
-                        let (_, ultimo) = activo.unwrap();
+                    } else if let Some((_, ultimo)) =
+                        activo.filter(|(id, _)| *id == viewport)
+                    {
                         if let Some(sr) = vistas
                             .iter()
                             .find(|v| v.viewport == viewport)
@@ -12494,9 +12516,9 @@ let resueltos = if body.has_collider {
                                 &sr.movement_type,
                             ) == "Elastic"
                             {
-                                for a in 0..2 {
-                                    let c = nueva[a].clamp(0.0, 1.0);
-                                    nueva[a] = c + (nueva[a] - c) * 0.5;
+                                for valor in &mut nueva {
+                                    let c = valor.clamp(0.0, 1.0);
+                                    *valor = c + (*valor - c) * 0.5;
                                 }
                             }
                             if nueva != sr.normalized_position {
@@ -12720,12 +12742,7 @@ let resueltos = if body.has_collider {
         mouse_x: f32,
         mouse_y: f32,
         selected_id: Option<u64>,
-    ) -> (
-        Option<u64>,
-        std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
-        std::collections::HashMap<u64, [f32; 4]>,
-        std::time::Instant,
-    ) {
+    ) -> ResultadoEstadosUi {
         let dt = ultimo_instante.elapsed().as_secs_f32().clamp(0.0, 0.1);
         let instante = std::time::Instant::now();
         // Hover (solo con interacción activa).
@@ -13240,7 +13257,7 @@ let resueltos = if body.has_collider {
                 if i.key_down(egui::Key::V) { down_names.insert("v"); }
                 if i.modifiers.shift { down_names.insert("shift"); }
 
-                const LETRAS: [(egui::Key, &'static str); 26] = [
+                const LETRAS: [(egui::Key, &str); 26] = [
                     (egui::Key::A, "a"), (egui::Key::B, "b"), (egui::Key::C, "c"),
                     (egui::Key::D, "d"), (egui::Key::E, "e"), (egui::Key::F, "f"),
                     (egui::Key::G, "g"), (egui::Key::H, "h"), (egui::Key::I, "i"),
@@ -13251,7 +13268,7 @@ let resueltos = if body.has_collider {
                     (egui::Key::V, "v"), (egui::Key::W, "w"), (egui::Key::X, "x"),
                     (egui::Key::Y, "y"), (egui::Key::Z, "z"),
                 ];
-                const DIGITOS: [(egui::Key, &'static str); 10] = [
+                const DIGITOS: [(egui::Key, &str); 10] = [
                     (egui::Key::Num0, "0"), (egui::Key::Num1, "1"),
                     (egui::Key::Num2, "2"), (egui::Key::Num3, "3"),
                     (egui::Key::Num4, "4"), (egui::Key::Num5, "5"),
@@ -13338,9 +13355,7 @@ let resueltos = if body.has_collider {
         } else {
             None
         };
-        #[cfg(not(feature = "editor"))]
-        let mapped: Option<(f32, f32)> = None;
-        let (mouse_render_x, mouse_render_y) = mapped.unwrap_or_else(|| {
+        let fallback_mouse = || {
             let x = if win_size.width > 0 {
                 self.mouse.pos.0 as f32 * off_w / win_size.width as f32
             } else {
@@ -13352,7 +13367,11 @@ let resueltos = if body.has_collider {
                 0.0
             };
             (x, y)
-        });
+        };
+        #[cfg(feature = "editor")]
+        let (mouse_render_x, mouse_render_y) = mapped.unwrap_or_else(fallback_mouse);
+        #[cfg(not(feature = "editor"))]
+        let (mouse_render_x, mouse_render_y) = fallback_mouse();
 
         let mut axes_arr = [0.0f32; 32];
         let mut axes_raw_arr = [0.0f32; 32];
@@ -14928,7 +14947,7 @@ let resueltos = if body.has_collider {
                 .and_then(|cid| scene.get_entity(cid));
 
                 let mut eye_g: Option<[f32; 4]> = None;
-                let mut cam_info: Option<(u64, [f32; 3], [f32; 3], f32, f32, f32, [f32; 4], i32, [f32; 3])> = None;
+                let mut cam_info: InfoCamaraJuego = None;
                 let vp_g = if let Some(cam) = cam_target {
                     let (cp, fwd, up, view_g) = camara_pose_mundo(&scene, cam);
                     eye_g = Some([cp[0], cp[1], cp[2], 1.0]);
@@ -15007,7 +15026,7 @@ let resueltos = if body.has_collider {
                 // Ambas ramas asignan una sola vez antes de leer:
                 // inicialización diferida (sin mut).
                 let eye_c: Option<[f32; 4]>;
-                let mut cam_info: Option<(u64, [f32; 3], [f32; 3], f32, f32, f32, [f32; 4], i32, [f32; 3])> = None;
+                let mut cam_info: InfoCamaraJuego = None;
                 let vp_g = if let Some(cam) = scene.active_camera() {
                     let (cp, fwd, up, view_g) = camara_pose_mundo(&scene, cam);
                     eye_c = Some([cp[0], cp[1], cp[2], 1.0]);
@@ -15776,7 +15795,13 @@ for name in wanted {
             // set de articulaciones (la sombra sigue la pose).
             let mut shadow_statics: Vec<glass_renderer::StaticCaster<'_>> = Vec::new();
             let mut shadow_graph_statics: Vec<glass_renderer::GraphCaster<'_>> = Vec::new();
-            let mut shadow_skinned: Vec<(&glass_renderer::GpuMesh, [f32; 16], vk::DescriptorSet, ([f32; 3], [f32; 3]))> = Vec::new();
+            type ProyectorSombraConPiel<'a> = (
+                &'a glass_renderer::GpuMesh,
+                [f32; 16],
+                vk::DescriptorSet,
+                ([f32; 3], [f32; 3]),
+            );
+            let mut shadow_skinned: Vec<ProyectorSombraConPiel<'_>> = Vec::new();
             // Proyectores PBR con recorte alfa (M2): su sombra se
             // proyecta con el pipeline de profundidad con depth_clip.
             let mut shadow_clipped: Vec<glass_renderer::ClippedCaster<'_>> = Vec::new();
@@ -15875,11 +15900,12 @@ for name in wanted {
             // partida por un corte recto según el contenido sin
             // inicializar del atlas. Como en Unity, cada luz con sombra
             // recoge sus proyectores por su propio volumen.
-            let (luces_sombra_puntual, luces_escena_frame, cubos_frame): (
+            type LucesSombraFrame = (
                 Vec<([f32; 3], f32)>,
                 Vec<luces_objeto::LuzEscena>,
                 std::collections::HashMap<u64, i32>,
-            ) = {
+            );
+            let (luces_sombra_puntual, luces_escena_frame, cubos_frame): LucesSombraFrame = {
                 let ojo = eye_game_opt.unwrap_or(eye_scene);
                 match self.scene_state.lock() {
                     Ok(scene) => {
@@ -16074,8 +16100,18 @@ for name in wanted {
                 let mut poda_overrides: Vec<(u64, u32)> = Vec::new();
                 let has_sun_frame = if scene.main_light().is_some() { 1.0 } else { 0.0 };
                 // Cachés por frame: enlace entidad→objeto y LOD por modelo.
-                let mut enlace_objeto_cache: std::collections::HashMap<(String, String), Option<(usize, std::rc::Rc<Vec<usize>>, Option<[f32; 16]>)>> = std::collections::HashMap::new();
-                let mut lod_cache: std::collections::HashMap<String, std::rc::Rc<(std::collections::HashMap<usize, (String, u32)>, std::collections::HashMap<String, Vec<u32>>)>> = std::collections::HashMap::new();
+                type EnlaceObjeto =
+                    Option<(usize, std::rc::Rc<Vec<usize>>, Option<[f32; 16]>)>;
+                type TablasLod = std::rc::Rc<(
+                    std::collections::HashMap<usize, (String, u32)>,
+                    std::collections::HashMap<String, Vec<u32>>,
+                )>;
+                let mut enlace_objeto_cache: std::collections::HashMap<
+                    (String, String),
+                    EnlaceObjeto,
+                > = std::collections::HashMap::new();
+                let mut lod_cache: std::collections::HashMap<String, TablasLod> =
+                    std::collections::HashMap::new();
 
 
                 let padres_frame: std::collections::HashMap<u64, Option<u64>> =
@@ -16188,7 +16224,7 @@ for name in wanted {
                         // Enlace entidad→objeto (cacheado por frame): la
                         // entidad dibuja SOLO los rangos de su objeto y se
                         // recorta por las cotas de ESE objeto.
-                        let enlace_objeto: Option<(usize, std::rc::Rc<Vec<usize>>, Option<[f32; 16]>)> = if using_model {
+                        let enlace_objeto: EnlaceObjeto = if using_model {
                             model_key.and_then(|k| {
                                 let explicito = ent.mesh.as_ref().map(|m| m.object.as_str()).unwrap_or("");
                                 let clave = (k.to_string(), if explicito.is_empty() { ent.name.clone() } else { explicito.to_string() });
@@ -17333,7 +17369,7 @@ for name in wanted {
                                 if !busca.is_empty() && busca.split(',').any(|b| !b.is_empty() && ent.name.contains(b)) {
                                     static CUENTA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                                     let n = CUENTA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                    if n < 8 || n % 600 == 0 {
+                                    if n < 8 || n.is_multiple_of(600) {
                                         let mvp = vp_game_opt.filter(|_| vis_game).map(|vp| matmul(&vp, &model)).unwrap_or(mvp_scene);
                                         let esquina = |x: f32, y: f32| {
                                             let v = [x, y, 0.0f32, 1.0];

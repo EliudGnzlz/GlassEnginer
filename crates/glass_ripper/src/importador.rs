@@ -979,13 +979,15 @@ impl<'v> Importador<'v> {
                 Some(&lighting_de_guid),
                 &mut self.salida.informe,
             );
-            match resultado {
-                // La escena importada ya nace en la convención vigente
-                // (X de Unity, cuaternión autoritativo): se escribe con
-                // la versión actual del esquema, no como array desnudo
-                // v0, para que la migración SIGNO X no la niegue al
-                // cargarla (invertía el sol y el skybox quedaba de noche).
-                Ok(entidades) => match glass_core::scene::serializar_escena(
+            // La escena importada ya nace en la convención vigente
+            // (X de Unity, cuaternión autoritativo): se escribe con
+            // la versión actual del esquema, no como array desnudo
+            // v0, para que la migración SIGNO X no la niegue al
+            // cargarla (invertía el sol y el skybox quedaba de noche).
+            // En Err, convertir_escena_docs ya anotó la línea
+            // NoConvertido: nada que hacer (else implícito).
+            if let Ok(entidades) = resultado {
+                match glass_core::scene::serializar_escena(
                     glass_core::scene::UI_SCHEMA_VERSION_ACTUAL,
                     &entidades,
                 ) {
@@ -999,9 +1001,7 @@ impl<'v> Importador<'v> {
                         EstadoInforme::NoConvertido,
                         &format!("no se pudo serializar: {err}"),
                     ),
-                },
-                // convertir_escena_docs ya anotó la línea NoConvertido.
-                Err(_) => {}
+                }
             }
         }
     }

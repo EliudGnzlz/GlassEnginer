@@ -417,7 +417,7 @@ fn handler_glass_bake_lightmap(ctx: &mut ToolCtx<'_>) -> McpResponse {
         );
     }
     let physics = ctx.server.get_physics();
-    match crate::bake::bake_scene_lightmap(&ctx.scene, &physics, densidad) {
+    match crate::bake::bake_scene_lightmap(ctx.scene, &physics, densidad) {
         Ok(out) => {
             match crate::bake::write_lightmap_files(
                 "assets/lightmaps",

@@ -795,6 +795,17 @@ enum SalidaMaquina {
     ViaExit(String),
 }
 
+/// Contexto de una salida de estado/máquina (StateMachineBehaviours):
+/// controlador vigente, estado que sale, su tiempo, tipo de salida y
+/// estado destino si lo hay.
+struct SalidaEstado<'a> {
+    controller: &'a AnimatorController,
+    estado: &'a str,
+    tiempo: f32,
+    salida: &'a SalidaMaquina,
+    destino: Option<&'a str>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdvanceOutput {
     pub samples: Vec<ClipSample>,
@@ -1079,26 +1090,22 @@ impl AnimatorData {
     /// directa no lo emite). `full_path` es la ruta de la MÁQUINA.
     fn smb_emitir_machine_exit<F>(
         &mut self,
-        controller: &AnimatorController,
-        estado: &str,
-        tiempo: f32,
+        ctx: &SalidaEstado<'_>,
         clip_duration: &F,
         callbacks: &mut Vec<StateCallbackEvent>,
-        salida: &SalidaMaquina,
-        destino: Option<&str>,
     ) where
         F: Fn(&str) -> Option<f32>,
     {
         let mut candidatas: Vec<(usize, usize, String)> = Vec::new();
         for path_registrado in self.smb_machines.clone() {
-            if let Some(maquina) = controller
+            if let Some(maquina) = ctx.controller
                 .state_machines
                 .iter()
                 .find(|maquina| maquina.path.as_str() == path_registrado.as_str())
             {
-                if matches!(salida, SalidaMaquina::Completa)
-                    || (Self::smb_maquina_contiene_estado(maquina, estado, controller)
-                        && !self.smb_maquina_contiene_activo(maquina, controller, destino))
+                if matches!(ctx.salida, SalidaMaquina::Completa)
+                    || (Self::smb_maquina_contiene_estado(maquina, ctx.estado, ctx.controller)
+                        && !self.smb_maquina_contiene_activo(maquina, ctx.controller, ctx.destino))
                 {
                     candidatas.push((
                         maquina.path.matches('.').count(),
@@ -1106,11 +1113,11 @@ impl AnimatorData {
                         maquina.path.clone(),
                     ));
                 }
-            } else if matches!(salida, SalidaMaquina::Completa) {
+            } else if matches!(ctx.salida, SalidaMaquina::Completa) {
                 candidatas.push((path_registrado.matches('.').count(), 0, path_registrado));
             }
         }
-        candidatas.sort_by(|a, b| b.0.cmp(&a.0));
+        candidatas.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (_, layer_index, path) in candidatas {
             if let Some(pos) = self.smb_machines.iter().position(|p| p == &path) {
                 self.smb_machines.remove(pos);
@@ -1121,7 +1128,7 @@ impl AnimatorData {
                 .position(|p| p == &path)
                 .map(|pos| self.smb_machines_announced.remove(pos))
                 .is_some();
-            let por_exit = match salida {
+            let por_exit = match ctx.salida {
                 SalidaMaquina::Completa => true,
                 SalidaMaquina::Directa => false,
                 // Exit de la máquina declarada, de las anidadas
@@ -1139,10 +1146,10 @@ impl AnimatorData {
                 continue;
             }
             let mut evento = smb_crear_callback_estado(
-                controller,
-                estado,
+                ctx.controller,
+                ctx.estado,
                 StateCallbackKind::MachineExit,
-                tiempo,
+                ctx.tiempo,
                 clip_duration,
                 &path,
                 &self.params,
@@ -1160,41 +1167,29 @@ impl AnimatorData {
 
     fn smb_emitir_salida_estado<F>(
         &mut self,
-        controller: &AnimatorController,
-        estado: &str,
-        tiempo: f32,
+        ctx: &SalidaEstado<'_>,
         clip_duration: &F,
         callbacks: &mut Vec<StateCallbackEvent>,
-        salida: &SalidaMaquina,
-        destino: Option<&str>,
     ) where
         F: Fn(&str) -> Option<f32>,
     {
         callbacks.push(smb_crear_callback_estado(
-            controller,
-            estado,
+            ctx.controller,
+            ctx.estado,
             StateCallbackKind::Exit,
-            tiempo,
+            ctx.tiempo,
             clip_duration,
             "",
             &self.params,
         ));
-        if self.smb_entered.as_deref() == Some(estado) {
+        if self.smb_entered.as_deref() == Some(ctx.estado) {
             self.smb_entered = None;
         }
-        if self.smb_exiting.as_deref() == Some(estado) {
+        if self.smb_exiting.as_deref() == Some(ctx.estado) {
             self.smb_exiting = None;
             self.smb_exit_machine = None;
         }
-        self.smb_emitir_machine_exit(
-            controller,
-            estado,
-            tiempo,
-            clip_duration,
-            callbacks,
-            salida,
-            destino,
-        );
+        self.smb_emitir_machine_exit(ctx, clip_duration, callbacks);
     }
 
     pub fn advance<F>(
@@ -1219,13 +1214,15 @@ impl AnimatorData {
         if hubo_cambio_controlador_actual {
             let tiempo_previo = self.state_time;
             self.smb_emitir_salida_estado(
-                controller,
-                &estado_previo,
-                tiempo_previo,
+                &SalidaEstado {
+                    controller,
+                    estado: &estado_previo,
+                    tiempo: tiempo_previo,
+                    salida: &SalidaMaquina::Completa,
+                    destino: None,
+                },
                 &clip_duration,
                 &mut callbacks,
-                &SalidaMaquina::Completa,
-                None,
             );
         }
 
@@ -1243,13 +1240,15 @@ impl AnimatorData {
             if controller.state(&from).is_none() {
                 let tiempo_saliente = self.fade_from_time;
                 self.smb_emitir_salida_estado(
-                    controller,
-                    &from,
-                    tiempo_saliente,
+                    &SalidaEstado {
+                        controller,
+                        estado: &from,
+                        tiempo: tiempo_saliente,
+                        salida: &SalidaMaquina::Completa,
+                        destino: None,
+                    },
                     &clip_duration,
                     &mut callbacks,
-                    &SalidaMaquina::Completa,
-                    None,
                 );
                 self.fade_from_state = None;
                 self.fade_from_time = 0.0;
@@ -1514,13 +1513,15 @@ impl AnimatorData {
                             None => SalidaMaquina::Directa,
                         };
                         self.smb_emitir_salida_estado(
-                            controller,
-                            &from,
-                            tiempo_saliente,
+                            &SalidaEstado {
+                                controller,
+                                estado: &from,
+                                tiempo: tiempo_saliente,
+                                salida: &salida,
+                                destino: None,
+                            },
                             &clip_duration,
                             &mut callbacks,
-                            &salida,
-                            None,
                         );
                     }
                 }
@@ -1569,13 +1570,15 @@ impl AnimatorData {
                     let tiempo_actual_viejo = self.state_time;
                     if fade <= 0.0 {
                         self.smb_emitir_salida_estado(
-                            controller,
-                            &actual_viejo,
-                            tiempo_actual_viejo,
+                            &SalidaEstado {
+                                controller,
+                                estado: &actual_viejo,
+                                tiempo: tiempo_actual_viejo,
+                                salida: &salida,
+                                destino: Some(&to),
+                            },
                             &clip_duration,
                             &mut callbacks,
-                            &salida,
-                            Some(&to),
                         );
                         if !from_viejo.is_empty() {
                             let salida_vieja = match self.smb_exit_machine.clone() {
@@ -1583,13 +1586,15 @@ impl AnimatorData {
                                 None => SalidaMaquina::Directa,
                             };
                             self.smb_emitir_salida_estado(
-                                controller,
-                                &from_viejo,
-                                tiempo_saliente_viejo,
+                                &SalidaEstado {
+                                    controller,
+                                    estado: &from_viejo,
+                                    tiempo: tiempo_saliente_viejo,
+                                    salida: &salida_vieja,
+                                    destino: Some(&to),
+                                },
                                 &clip_duration,
                                 &mut callbacks,
-                                &salida_vieja,
-                                Some(&to),
                             );
                         }
                     } else {
@@ -1608,13 +1613,15 @@ impl AnimatorData {
                                 None => SalidaMaquina::Directa,
                             };
                             self.smb_emitir_salida_estado(
-                                controller,
-                                &from_viejo,
-                                tiempo_saliente_viejo,
+                                &SalidaEstado {
+                                    controller,
+                                    estado: &from_viejo,
+                                    tiempo: tiempo_saliente_viejo,
+                                    salida: &salida_vieja,
+                                    destino: Some(&to),
+                                },
                                 &clip_duration,
                                 &mut callbacks,
-                                &salida_vieja,
-                                Some(&to),
                             );
                         }
                         self.smb_exiting = Some(actual_viejo.clone());
@@ -1684,13 +1691,15 @@ impl AnimatorData {
                 let tiempo_previo = self.state_time;
                 if fade <= 0.0 {
                     self.smb_emitir_salida_estado(
-                        controller,
-                        &actual_previo,
-                        tiempo_previo,
+                        &SalidaEstado {
+                            controller,
+                            estado: &actual_previo,
+                            tiempo: tiempo_previo,
+                            salida: &salida,
+                            destino: Some(&to),
+                        },
                         &clip_duration,
                         &mut callbacks,
-                        &salida,
-                        Some(&to),
                     );
                 } else {
                     if !asignacion_inicial {
@@ -1719,20 +1728,20 @@ impl AnimatorData {
                     &mut callbacks,
                     &entrada,
                 );
-            } else if !asignacion_inicial {
-                if controller.state(&self.current_state).is_some() {
-                    let actual = self.current_state.clone();
-                    let tiempo = self.state_time;
-                    callbacks.push(smb_crear_callback_estado(
-                        controller,
-                        &actual,
-                        StateCallbackKind::Update,
-                        tiempo,
-                        &clip_duration,
-                        "",
-                        &self.params,
-                    ));
-                }
+            } else if !asignacion_inicial
+                && controller.state(&self.current_state).is_some()
+            {
+                let actual = self.current_state.clone();
+                let tiempo = self.state_time;
+                callbacks.push(smb_crear_callback_estado(
+                    controller,
+                    &actual,
+                    StateCallbackKind::Update,
+                    tiempo,
+                    &clip_duration,
+                    "",
+                    &self.params,
+                ));
             }
         }
 

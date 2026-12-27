@@ -640,24 +640,24 @@ fn handler_glass_particle_emitter(ctx: &mut ToolCtx<'_>) -> McpResponse {
             } else { None }
         })
     };
-    if let Some(v) = num(&args, "rate") { d.rate = v.max(0.0); }
+    if let Some(v) = num(args, "rate") { d.rate = v.max(0.0); }
     if let Some(v) = args.get("max_particles").and_then(|v| v.as_u64()) { d.max_particles = (v as usize).max(1); }
-    if let Some(v) = arr2(&args, "lifetime") { d.lifetime = v; }
-    if let Some(v) = arr2(&args, "start_speed") { d.start_speed = v; }
-    if let Some(v) = arr2(&args, "start_size") { d.start_size = v; }
-    if let Some(v) = arr3(&args, "gravity") { d.gravity = v; }
-    if let Some(v) = num(&args, "drag") { d.drag = v.max(0.0); }
+    if let Some(v) = arr2(args, "lifetime") { d.lifetime = v; }
+    if let Some(v) = arr2(args, "start_speed") { d.start_speed = v; }
+    if let Some(v) = arr2(args, "start_size") { d.start_size = v; }
+    if let Some(v) = arr3(args, "gravity") { d.gravity = v; }
+    if let Some(v) = num(args, "drag") { d.drag = v.max(0.0); }
     if let Some(v) = args.get("shape").and_then(|v| v.as_str()) { d.shape = v.to_string(); }
-    if let Some(v) = num(&args, "shape_radius") { d.shape_radius = v.max(0.0); }
-    if let Some(v) = arr3(&args, "shape_extents") { d.shape_extents = v; }
-    if let Some(v) = num(&args, "cone_angle") { d.cone_angle = v.clamp(0.0, 180.0); }
+    if let Some(v) = num(args, "shape_radius") { d.shape_radius = v.max(0.0); }
+    if let Some(v) = arr3(args, "shape_extents") { d.shape_extents = v; }
+    if let Some(v) = num(args, "cone_angle") { d.cone_angle = v.clamp(0.0, 180.0); }
     if let Some(v) = args.get("local_space").and_then(|v| v.as_bool()) { d.local_space = v; }
-    if let Some(v) = arr4(&args, "color_start") { d.color_start = v; }
-    if let Some(v) = arr4(&args, "color_end") { d.color_end = v; }
-    if let Some(v) = num(&args, "size_end_factor") { d.size_end_factor = v.max(0.0); }
-    if let Some(v) = arr2(&args, "rotation_speed") { d.rotation_speed = v; }
+    if let Some(v) = arr4(args, "color_start") { d.color_start = v; }
+    if let Some(v) = arr4(args, "color_end") { d.color_end = v; }
+    if let Some(v) = num(args, "size_end_factor") { d.size_end_factor = v.max(0.0); }
+    if let Some(v) = arr2(args, "rotation_speed") { d.rotation_speed = v; }
     if let Some(v) = args.get("stretched").and_then(|v| v.as_bool()) { d.stretched = v; }
-    if let Some(v) = num(&args, "stretch_factor") { d.stretch_factor = v.max(0.0); }
+    if let Some(v) = num(args, "stretch_factor") { d.stretch_factor = v.max(0.0); }
     if let Some(v) = args.get("seed").and_then(|v| v.as_u64()) { d.seed = v as u32; }
     if let Some(v) = args.get("playing").and_then(|v| v.as_bool()) { d.playing = v; }
     let datos = serde_json::to_value(&*d).unwrap_or(json!({}));

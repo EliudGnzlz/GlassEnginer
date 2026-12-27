@@ -253,7 +253,7 @@ fn cargar_controlador_animator(
 ) -> Result<glass_core::animator::AnimatorController, String> {
     let ruta_clasica = format!("assets/animators/{name}.animator.json");
     match glass_core::animator::AnimatorController::load_from_file(&ruta_clasica) {
-        Ok(ctrl) => return Ok(ctrl),
+        Ok(ctrl) => Ok(ctrl),
         Err(err) => {
             let error_clasico = err.to_string();
             let alternativas = [
@@ -267,7 +267,7 @@ fn cargar_controlador_animator(
                     return Ok(ctrl);
                 }
             }
-            return Err(error_clasico);
+            Err(error_clasico)
         }
     }
 }

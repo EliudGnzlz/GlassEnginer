@@ -709,10 +709,13 @@ fn cargar_imagenes(
 /// Varias pieles se fusionan por offset de joints (ver cuerpo). Por encima de
 /// `skin::MAX_JOINTS` articulaciones es un ERROR de importación claro,
 /// no una corrupción silenciosa.
+/// Piel parseada: datos de piel y mapa nodo glTF -> índice de joint.
+type PielParseada = Option<(crate::skin::SkinData, std::collections::HashMap<usize, u16>)>;
+
 fn parse_skin(
     document: &gltf::Document,
     buffers: &[gltf::buffer::Data],
-) -> Result<Option<(crate::skin::SkinData, std::collections::HashMap<usize, u16>)>, String> {
+) -> Result<PielParseada, String> {
     use crate::skin::{GltfNodeData, SkinData, MAX_JOINTS};
 
     let node_list: Vec<gltf::Node> = document.nodes().collect();
@@ -889,6 +892,16 @@ fn parse_animations(
         });
     }
     clips
+}
+
+/// Opciones de la subida interna de textura RGBA8 a VRAM: formato de
+/// imagen/vista, si puede desviarse a compresión BC, si la vista es
+/// de array y si genera la cadena de mips.
+struct OpcionesSubidaTextura {
+    formato: vk::Format,
+    permitir_bc: bool,
+    vista_array: bool,
+    generar_mips: bool,
 }
 
 pub struct MeshLoader;
@@ -2140,10 +2153,12 @@ impl MeshLoader {
             std::slice::from_ref(img),
             queue,
             command_pool,
-            vk::Format::R8G8B8A8_SRGB,
-            true,
-            false,
-            true,
+            OpcionesSubidaTextura {
+                formato: vk::Format::R8G8B8A8_SRGB,
+                permitir_bc: true,
+                vista_array: false,
+                generar_mips: true,
+            },
         )
     }
 
@@ -2164,10 +2179,12 @@ impl MeshLoader {
             std::slice::from_ref(img),
             queue,
             command_pool,
-            formato,
-            false,
-            false,
-            true,
+            OpcionesSubidaTextura {
+                formato,
+                permitir_bc: false,
+                vista_array: false,
+                generar_mips: true,
+            },
         )
     }
 
@@ -2197,18 +2214,20 @@ impl MeshLoader {
             imgs,
             queue,
             command_pool,
-            vk::Format::R8G8B8A8_SRGB,
-            false,
-            true,
-            // Sin mips: el único consumidor del array es el atlas de
-            // lightmaps y su sampler no fija max_lod (queda 0 en ash),
-            // así que la cadena nunca se muestreaba; generarla costaba
-            // un blit por nivel sobre TODAS las capas (57 atlas de
-            // 1024² en la escena medida) dentro de la fence de subida,
-            // en software (lavapipe) el grueso de la congelación. Si
-            // el sampler abre max_lod algún día, hay que volver a
-            // generarlos aquí en el mismo cambio.
-            false,
+            OpcionesSubidaTextura {
+                formato: vk::Format::R8G8B8A8_SRGB,
+                permitir_bc: false,
+                vista_array: true,
+                // Sin mips: el único consumidor del array es el atlas de
+                // lightmaps y su sampler no fija max_lod (queda 0 en ash),
+                // así que la cadena nunca se muestreaba; generarla costaba
+                // un blit por nivel sobre TODAS las capas (57 atlas de
+                // 1024² en la escena medida) dentro de la fence de subida,
+                // en software (lavapipe) el grueso de la congelación. Si
+                // el sampler abre max_lod algún día, hay que volver a
+                // generarlos aquí en el mismo cambio.
+                generar_mips: false,
+            },
         )
     }
 
@@ -2224,11 +2243,14 @@ impl MeshLoader {
         imgs: &[GltfImageData],
         queue: vk::Queue,
         command_pool: vk::CommandPool,
-        formato: vk::Format,
-        permitir_bc: bool,
-        vista_array: bool,
-        generar_mips: bool,
+        opciones: OpcionesSubidaTextura,
     ) -> Result<GpuTexture, String> {
+        let OpcionesSubidaTextura {
+            formato,
+            permitir_bc,
+            vista_array,
+            generar_mips,
+        } = opciones;
         let img = &imgs[0];
         let capas = imgs.len() as u32;
         let size: u64 = imgs.iter().map(|i| i.rgba.len() as u64).sum();

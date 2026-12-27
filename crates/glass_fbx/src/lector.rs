@@ -1324,7 +1324,7 @@ mod pruebas {
             "arms",
             Some(0),
             [0.0, 0.0, 0.0],
-            [-0.70710678, 0.0, 0.0, 0.70710678],
+            [-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2],
             [100.0, 100.0, 100.0],
         );
         let hueso = nodo(
@@ -1375,7 +1375,7 @@ pub fn instantes_recorte(
     time_end: f64,
 ) -> Vec<f64> {
     if ultimo_frame < primer_frame
-        || !(fps > 0.0)
+        || fps <= 0.0
         || !fps.is_finite()
         || !time_begin.is_finite()
         || !time_end.is_finite()

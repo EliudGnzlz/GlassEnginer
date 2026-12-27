@@ -95,7 +95,7 @@ fn handler_glass_ui_tree(ctx: &mut ToolCtx<'_>) -> McpResponse {
     // V2: los rects se leen del documento colocado, no del
     // viejo resolutor de glass_core.
     let rects = {
-        let docs = glass_ui::derivacion::derivar_documentos(&scene);
+        let docs = glass_ui::derivacion::derivar_documentos(scene);
         match docs.into_iter().next() {
             Some(doc) => {
                 let colocado = glass_ui::api::colocar_documento(
@@ -300,7 +300,7 @@ fn handler_glass_ui_style_get(ctx: &mut ToolCtx<'_>) -> McpResponse {
         };
     // Nodo del documento (o suelto si la entidad no cuelga de
     // ningún Canvas): la cascada no usa padre ni hijos.
-    let nodo = glass_ui::derivacion::derivar_documentos(&scene)
+    let nodo = glass_ui::derivacion::derivar_documentos(scene)
         .into_iter()
         .flat_map(|d| d.nodos)
         .find(|n| n.entidad == entity_id)
@@ -439,7 +439,7 @@ fn handler_glass_ui_style_set(ctx: &mut ToolCtx<'_>) -> McpResponse {
         }
     }
     let ent = scene.entities.iter().find(|e| e.id == entity_id).unwrap();
-    let nodo = glass_ui::derivacion::derivar_documentos(&scene)
+    let nodo = glass_ui::derivacion::derivar_documentos(scene)
         .into_iter()
         .flat_map(|d| d.nodos)
         .find(|n| n.entidad == entity_id)
@@ -766,7 +766,7 @@ fn handler_glass_eventsystem_info(_ctx: &mut ToolCtx<'_>) -> McpResponse {
     McpResponse::error(
         None,
         -32008,
-        format!("glass_eventsystem_info requiere el editor en marcha (modo --mcp-live)"),
+        "glass_eventsystem_info requiere el editor en marcha (modo --mcp-live)".to_string(),
     )
 }
 
@@ -774,7 +774,7 @@ fn handler_glass_pointer_event(_ctx: &mut ToolCtx<'_>) -> McpResponse {
     McpResponse::error(
         None,
         -32008,
-        format!("glass_pointer_event requiere el editor en marcha (modo --mcp-live)"),
+        "glass_pointer_event requiere el editor en marcha (modo --mcp-live)".to_string(),
     )
 }
 

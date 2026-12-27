@@ -1095,9 +1095,14 @@ rect_mask2d: None,
 
     #[test]
     fn color_objetivo_boton_por_estado_y_multiplicador() {
-        let mut b = UIButtonData::default();
-        b.transition = "ColorTint".into();
-        b.colors.color_multiplier = 2.0;
+        let b = UIButtonData {
+            transition: "ColorTint".into(),
+            colors: glass_core::scene::UIColorBlockData {
+                color_multiplier: 2.0,
+                ..Default::default()
+            },
+            ..UIButtonData::default()
+        };
         assert_eq!(
             color_objetivo_boton(&b, &estado_boton(false, false, true, false)),
             [0.5, 1.0, 1.0, 1.0]

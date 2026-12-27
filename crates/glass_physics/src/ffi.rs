@@ -1033,7 +1033,7 @@ pub unsafe extern "C" fn glass_physics_get_collider_shape(
     let resultado = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         glass_physics_get_collider_shape_inner(entity_id, out_code, out_size, out_offset)
     }));
-    return resultado.unwrap_or(0);
+    resultado.unwrap_or(0)
 }
 
 unsafe fn glass_physics_get_collider_shape_inner(

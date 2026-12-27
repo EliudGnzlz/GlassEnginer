@@ -747,8 +747,10 @@ fn anadir_componente(e: &mut EntityData, nombre: &str) {
 /// WheelCollider de Unity → `WheelData` (campos serializados; motor/
 /// freno/dirección son de runtime y nacen a 0, como en Unity).
 fn rueda_de(v: &Value) -> WheelData {
-    let mut w = WheelData::default();
-    w.enabled = campo(v, "m_Enabled").is_none() || booleano(v, "m_Enabled");
+    let mut w = WheelData {
+        enabled: campo(v, "m_Enabled").is_none() || booleano(v, "m_Enabled"),
+        ..Default::default()
+    };
     if let Some(c) = campo(v, "m_Center").and_then(vec3) {
         w.center = c;
     }
@@ -811,15 +813,17 @@ fn limite_de(v: &Value, clave: &str, nombres: [&str; 3]) -> Option<[f32; 3]> {
 /// Joint de Unity (familia completa) → `JointData`. El connectedBody
 /// se resuelve después, cuando todas las entidades existen.
 fn joint_de(clase: i32, v: &Value) -> JointData {
-    let mut j = JointData::default();
-    j.kind = match clase {
-        59 => "Hinge",
-        145 => "Spring",
-        147 => "Character",
-        149 => "Fixed",
-        _ => "Configurable",
-    }
-    .to_string();
+    let mut j = JointData {
+        kind: match clase {
+            59 => "Hinge",
+            145 => "Spring",
+            147 => "Character",
+            149 => "Fixed",
+            _ => "Configurable",
+        }
+        .to_string(),
+        ..Default::default()
+    };
     if let Some(c) = campo(v, "m_Anchor").and_then(vec3) {
         j.anchor = c;
     }
@@ -1353,9 +1357,9 @@ impl<'c, 'a> Estado<'c, 'a> {
 
 
     fn audio_source(&mut self, v: &Value) -> AudioSourceData {
-        let enabled = entero_de(v, "m_Enabled").map_or(false, |x| x != 0);
-        let play_on_awake = entero_de(v, "m_PlayOnAwake").map_or(false, |x| x != 0);
-        let mute = entero_de(v, "Mute").map_or(false, |x| x != 0);
+        let enabled = entero_de(v, "m_Enabled").is_some_and(|x| x != 0);
+        let play_on_awake = entero_de(v, "m_PlayOnAwake").is_some_and(|x| x != 0);
+        let mute = entero_de(v, "Mute").is_some_and(|x| x != 0);
     
         let mut clip_name = String::new();
         if let Some(clip) = campo(v, "m_audioClip") {

@@ -356,7 +356,12 @@ fn e2e_state_machine_behaviour() {
         ..Default::default()
     };
     // (dt, Play pendiente, parámetro a fijar antes del frame)
-    let frames: [(f32, Option<(&str, f32)>, Option<(&str, f32)>); 9] = [
+    type FrameSonda = (
+        f32,
+        Option<(&'static str, f32)>,
+        Option<(&'static str, f32)>,
+    );
+    let frames: [FrameSonda; 9] = [
         (0.0, None, None), // alta: MachineEnter raíz + Enter Idle
         (0.1, None, None), // Update Idle
         (0.1, Some(("Walk", 0.5)), None), // fundido: Update Idle + Enter Walk

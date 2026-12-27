@@ -37,6 +37,22 @@ pub fn raiz_desde_ruta_escena(ruta_escena: &str) -> Option<PathBuf> {
     None
 }
 
+/// Sincroniza las instancias vinculadas de la escena recién cargada.
+/// Sin raíz de proyecto no se puede resolver ningún asset: no se toca
+/// nada (las instancias quedan como entidades normales).
+pub fn refrescar_prefabs_escena_cargada(scene: &mut SceneState, raiz: Option<&Path>) {
+    let Some(raiz) = raiz else {
+        return;
+    };
+    if !scene.entities.iter().any(|e| e.prefab_source.is_some()) {
+        return;
+    }
+    let avisos = scene.refrescar_instancias_prefab(&|fuente: &str| resolver_prefab(raiz, fuente));
+    for aviso in &avisos {
+        log::warn!("[Prefabs] {aviso}");
+    }
+}
+
 #[cfg(test)]
 mod tests_raiz_escena {
     use super::raiz_desde_ruta_escena;
@@ -90,21 +106,5 @@ mod tests_raiz_escena {
             raiz_desde_ruta_escena(eb.to_str().unwrap()).unwrap(),
             std::fs::canonicalize(&b).unwrap()
         );
-    }
-}
-
-/// Sincroniza las instancias vinculadas de la escena recién cargada.
-/// Sin raíz de proyecto no se puede resolver ningún asset: no se toca
-/// nada (las instancias quedan como entidades normales).
-pub fn refrescar_prefabs_escena_cargada(scene: &mut SceneState, raiz: Option<&Path>) {
-    let Some(raiz) = raiz else {
-        return;
-    };
-    if !scene.entities.iter().any(|e| e.prefab_source.is_some()) {
-        return;
-    }
-    let avisos = scene.refrescar_instancias_prefab(&|fuente: &str| resolver_prefab(raiz, fuente));
-    for aviso in &avisos {
-        log::warn!("[Prefabs] {aviso}");
     }
 }

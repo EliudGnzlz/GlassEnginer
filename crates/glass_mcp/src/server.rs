@@ -929,7 +929,7 @@ impl McpServer {
         // busca la tool por nombre (P9 borró el match legacy).
         if let Some(def) = tools::REGISTRO.iter().find(|d| d.nombre == name) {
             let mut ctx = tools::ToolCtx {
-                scene: &mut *scene,
+                scene: &mut scene,
                 server: self,
                 args: &args,
             };

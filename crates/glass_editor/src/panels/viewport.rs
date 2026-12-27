@@ -8,6 +8,33 @@ use super::canvas_ui::CanvasPanel;
 use super::gizmo_3d::{self, GizmoAxis};
 use super::hierarchy::{HierarchyPanel, ModoSeleccion};
 
+/// Caché de sprites del overlay horneados con su tinte (clave = ruta +
+/// tinte); `None` = el archivo no se pudo cargar.
+pub type CacheSpritesOverlay =
+    std::collections::HashMap<String, Option<(egui::TextureHandle, (u32, u32))>>;
+
+/// Documentos Overlay de la ventana «Canvas» con el nombre y la
+/// resolución de referencia de cada Canvas (por id de entidad).
+type OverlaysCanvas = (
+    Vec<glass_ui::documento::Documento>,
+    std::collections::HashMap<u64, String>,
+    std::collections::HashMap<u64, [f32; 2]>,
+);
+
+/// Parámetros del overlay de autorado de Canvas UI
+/// (`render_in_game_canvas_ui`), agrupados en un solo contexto.
+struct ContextoOverlayCanvas<'a> {
+    game_rect: egui::Rect,
+    entities: &'a [glass_core::scene::EntityData],
+    rects: &'a std::collections::HashMap<u64, [f32; 4]>,
+    playing: bool,
+    seleccionada: Option<u64>,
+    assets_root: &'a std::path::Path,
+    sprites: &'a mut CacheSpritesOverlay,
+    escala_texto: f32,
+    pintar_elementos: bool,
+}
+
 // Velocidad angular de órbita y mirada en rad por punto (la de Unity).
 const ROT_SPEED: f32 = 0.003;
 // Pitch casi cenital. El modelo esférico (look_at con up fijo [0,1,0])
@@ -640,8 +667,7 @@ pub struct ViewportPanel {
     /// Sprites del overlay ya horneados con su tinte (clave = ruta del
     /// sprite + tinte): `None` = el archivo no se pudo cargar (no se
     /// reintenta cada frame; el Inspector ya muestra «Missing: <ruta>»).
-    pub sprites_overlay:
-        std::collections::HashMap<String, Option<(egui::TextureHandle, (u32, u32))>>,
+    pub sprites_overlay: CacheSpritesOverlay,
     pub canvas_view: CanvasViewState,
     /// Posición (absoluta, en puntos egui) de la mini ventana de
     /// herramientas de la vista Escena, arrastrada por su asa como la
@@ -3108,17 +3134,19 @@ impl ViewportPanel {
             }
             Self::render_in_game_canvas_ui(
                 ui,
-                rect,
-                &scene.entities,
-                &rects,
-                false,
-                *selected_entity_id,
-                &self.assets_root,
-                &mut self.sprites_overlay,
-                1.0,
-                // Escena: el overlay es el único pintor de la UI
-                // (la textura de Escena no lleva el lote UI).
-                true,
+                ContextoOverlayCanvas {
+                    game_rect: rect,
+                    entities: &scene.entities,
+                    rects: &rects,
+                    playing: false,
+                    seleccionada: *selected_entity_id,
+                    assets_root: &self.assets_root,
+                    sprites: &mut self.sprites_overlay,
+                    escala_texto: 1.0,
+                    // Escena: el overlay es el único pintor de la UI
+                    // (la textura de Escena no lleva el lote UI).
+                    pintar_elementos: true,
+                },
             );
         }
 
@@ -3149,11 +3177,7 @@ impl ViewportPanel {
             return;
         }
 
-        let (overlays, nombres, refs): (
-            Vec<glass_ui::documento::Documento>,
-            std::collections::HashMap<u64, String>,
-            std::collections::HashMap<u64, [f32; 2]>,
-        ) = match scene_state.lock() {
+        let (overlays, nombres, refs): OverlaysCanvas = match scene_state.lock() {
             Ok(scene) => {
                 let docs = glass_ui::derivacion::derivar_documentos(&scene);
                 let mut overlays = Vec::new();
@@ -3462,17 +3486,19 @@ impl ViewportPanel {
         if let Ok(scene) = scene_state.lock() {
             Self::render_in_game_canvas_ui(
                 ui,
-                contenido,
-                &scene.entities,
-                &rects,
-                false,
-                *selected_entity_id,
-                &self.assets_root,
-                &mut self.sprites_overlay,
-                z,
-                // Ventana «Canvas»: el overlay es el único pintor
-                // (no hay pase UI runtime sobre esta ventana).
-                true,
+                ContextoOverlayCanvas {
+                    game_rect: contenido,
+                    entities: &scene.entities,
+                    rects: &rects,
+                    playing: false,
+                    seleccionada: *selected_entity_id,
+                    assets_root: &self.assets_root,
+                    sprites: &mut self.sprites_overlay,
+                    escala_texto: z,
+                    // Ventana «Canvas»: el overlay es el único pintor
+                    // (no hay pase UI runtime sobre esta ventana).
+                    pintar_elementos: true,
+                },
             );
         }
 
@@ -3668,17 +3694,19 @@ impl ViewportPanel {
                 if let Ok(scene) = scene_state.lock() {
                     Self::render_in_game_canvas_ui(
                         ui,
-                        game_rect,
-                        &scene.entities,
-                        &rects,
-                        self.play_state == PlayState::Playing,
-                        *selected_entity_id,
-                        &self.assets_root,
-                        &mut self.sprites_overlay,
-                        1.0,
-                        // Juego: los elementos los pinta el runtime;
-                        // el overlay solo deja el marco de selección.
-                        false,
+                        ContextoOverlayCanvas {
+                            game_rect,
+                            entities: &scene.entities,
+                            rects: &rects,
+                            playing: self.play_state == PlayState::Playing,
+                            seleccionada: *selected_entity_id,
+                            assets_root: &self.assets_root,
+                            sprites: &mut self.sprites_overlay,
+                            escala_texto: 1.0,
+                            // Juego: los elementos los pinta el runtime;
+                            // el overlay solo deja el marco de selección.
+                            pintar_elementos: false,
+                        },
                     );
                 }
 
@@ -3946,18 +3974,18 @@ impl ViewportPanel {
     /// textura de Escena no lleva el lote UI y la ventana no tiene pase
     /// runtime. El marco de selección se pinta siempre (salvo en Play,
     /// donde `rects` viene vacío y el overlay no dibuja nada).
-    fn render_in_game_canvas_ui(
-        ui: &mut Ui,
-        game_rect: egui::Rect,
-        entities: &[glass_core::scene::EntityData],
-        rects: &std::collections::HashMap<u64, [f32; 4]>,
-        playing: bool,
-        seleccionada: Option<u64>,
-        assets_root: &std::path::Path,
-        sprites: &mut std::collections::HashMap<String, Option<(egui::TextureHandle, (u32, u32))>>,
-        escala_texto: f32,
-        pintar_elementos: bool,
-    ) {
+    fn render_in_game_canvas_ui(ui: &mut Ui, contexto: ContextoOverlayCanvas<'_>) {
+        let ContextoOverlayCanvas {
+            game_rect,
+            entities,
+            rects,
+            playing,
+            seleccionada,
+            assets_root,
+            sprites,
+            escala_texto,
+            pintar_elementos,
+        } = contexto;
         // Sin elementos (vista Juego en Edit) el bucle no corre, pero el
         // marco de selección de abajo sí (usa los mismos `rects`).
         let entidades: &[glass_core::scene::EntityData] =
@@ -4249,7 +4277,7 @@ fn textura_sprite_overlay(
     assets_root: &std::path::Path,
     sprite: &str,
     tinte: [f32; 4],
-    cache: &mut std::collections::HashMap<String, Option<(egui::TextureHandle, (u32, u32))>>,
+    cache: &mut CacheSpritesOverlay,
 ) -> Option<(egui::TextureHandle, (u32, u32))> {
     if sprite.is_empty() {
         return None;
@@ -5133,8 +5161,10 @@ mod tests {
 
     // H4: la Escena y la GameView solo aplanan el Overlay.
     fn nodo_doc(entidad: u64, modo: &str) -> glass_ui::documento::NodoDocumento {
-        let mut canvas = glass_core::scene::CanvasData::default();
-        canvas.render_mode = modo.into();
+        let canvas = glass_core::scene::CanvasData {
+            render_mode: modo.into(),
+            ..Default::default()
+        };
         glass_ui::documento::NodoDocumento {
             entidad,
             nombre: format!("Canvas {}", entidad),

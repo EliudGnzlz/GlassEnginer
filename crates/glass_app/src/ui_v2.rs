@@ -51,6 +51,15 @@ pub struct UiImageEntry {
 /// Sprites de la escena indexados por nombre de sprite.
 pub type UiSceneImages = std::collections::HashMap<String, UiImageEntry>;
 
+/// Estados de pseudo-clase, colores de botón con fundido y Dropdown
+/// abierto: viajan juntos a los lotes `_con_estados`.
+#[derive(Clone, Copy)]
+pub struct EstadosLoteUi<'a> {
+    pub estados: &'a std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
+    pub colores: &'a std::collections::HashMap<u64, [f32; 4]>,
+    pub desplegable_abierto: Option<u64>,
+}
+
 /// Busca una imagen por stem exacto bajo `assets_root` (recursivo,
 /// orden determinista por ruta). Solo para nombres pelados: sin
 /// separador de ruta y sin extensión de imagen ya presente.
@@ -625,9 +634,11 @@ pub fn build_canvas_batch_v2(
         screen_w,
         screen_h,
         canvas_fallback,
-        &std::collections::HashMap::new(),
-        &std::collections::HashMap::new(),
-        None,
+        EstadosLoteUi {
+            estados: &std::collections::HashMap::new(),
+            colores: &std::collections::HashMap::new(),
+            desplegable_abierto: None,
+        },
     )
 }
 
@@ -642,9 +653,7 @@ pub fn build_canvas_batch_v2_con_estados(
     screen_w: f32,
     screen_h: f32,
     canvas_fallback: &std::collections::HashMap<u64, bool>,
-    estados: &std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
-    colores: &std::collections::HashMap<u64, [f32; 4]>,
-    desplegable_abierto: Option<u64>,
+    estados_ui: EstadosLoteUi<'_>,
 ) -> Vec<UiSegment> {
     use glass_ui::derivacion::derivar_documentos;
 
@@ -664,7 +673,7 @@ pub fn build_canvas_batch_v2_con_estados(
         // aquí rompería el entrelazado entre atlases (p. ej. un
         // Font del documento superior antes de un Image del inferior).
         segs.extend(build_canvas_batch_v2_documento_con_estados(
-            fonts, images, doc, screen_w, screen_h, estados, colores, desplegable_abierto,
+            fonts, images, doc, screen_w, screen_h, estados_ui,
         ));
     }
     segs
@@ -690,9 +699,11 @@ pub fn build_canvas_batch_v2_documento(
         doc,
         screen_w,
         screen_h,
-        &std::collections::HashMap::new(),
-        &std::collections::HashMap::new(),
-        None,
+        EstadosLoteUi {
+            estados: &std::collections::HashMap::new(),
+            colores: &std::collections::HashMap::new(),
+            desplegable_abierto: None,
+        },
     )
 }
 
@@ -860,9 +871,7 @@ pub fn build_canvas_batch_v2_documento_con_estados(
     doc: &glass_ui::documento::Documento,
     screen_w: f32,
     screen_h: f32,
-    estados: &std::collections::HashMap<u64, glass_ui::api::EstadoPseudo>,
-    colores: &std::collections::HashMap<u64, [f32; 4]>,
-    desplegable_abierto: Option<u64>,
+    estados_ui: EstadosLoteUi<'_>,
 ) -> Vec<UiSegment> {
     use glass_ui::api::{colocar_documento_con_estados, Viewport};
     use glass_ui::pintor::pintar_documento;
@@ -870,12 +879,12 @@ pub fn build_canvas_batch_v2_documento_con_estados(
     let colocado = colocar_documento_con_estados(
         doc,
         Viewport { ancho: screen_w, alto: screen_h },
-        estados,
-        colores,
+        estados_ui.estados,
+        estados_ui.colores,
     );
     let medida = MedidaEscena { imagenes: images };
     let mut segmentos = pintar_documento(doc, &colocado, &medida);
-    segmentos.extend(segmentos_popup_dropdown(doc, &colocado, desplegable_abierto));
+    segmentos.extend(segmentos_popup_dropdown(doc, &colocado, estados_ui.desplegable_abierto));
     let uv_imagen = |s: &str| images.get(s).map(|e| e.uv);
 
     let mut segs: Vec<UiSegment> = Vec::new();
@@ -903,7 +912,7 @@ pub fn build_canvas_batch_v2_documento_con_estados(
             continue;
         };
         let lote = segmento_mut(&mut segs, UiAtlasKind::Font);
-        for tri in malla.indices.chunks_exact(3) {
+        for tri in malla.indices.as_chunks::<3>().0 {
             let mut pos = [[0.0f32; 2]; 3];
             let mut color = [[0.0f32; 4]; 3];
             for (i, &idx) in tri.iter().enumerate() {
@@ -975,9 +984,11 @@ pub fn build_canvas_batch_v2_documento_mundo_con_estados(
         &doc_mundo,
         rect_w,
         rect_h,
-        estados,
-        colores,
-        None,
+        EstadosLoteUi {
+            estados,
+            colores,
+            desplegable_abierto: None,
+        },
     )
 }
 
@@ -2632,10 +2643,14 @@ mod tests {
             anchor_max: [0.5, 0.5],
             pivot: [0.5, 0.5],
         });
-        let mut btn = glass_core::UIButtonData::default();
-        btn.transition = "ColorTint".into();
-        btn.colors.highlighted = [0.2, 0.8, 0.2, 1.0];
-        b.ui_button = Some(btn);
+        b.ui_button = Some(glass_core::UIButtonData {
+            transition: "ColorTint".into(),
+            colors: glass_core::UIColorBlockData {
+                highlighted: [0.2, 0.8, 0.2, 1.0],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
         let mut scene = SceneState::default();
         scene.replace_entities(vec![c, b]);
         let imgs = UiSceneImages::new();
@@ -2652,9 +2667,11 @@ mod tests {
             1280.0,
             720.0,
             &std::collections::HashMap::new(),
-            &std::collections::HashMap::new(),
-            &std::collections::HashMap::new(),
-            None,
+            EstadosLoteUi {
+                estados: &std::collections::HashMap::new(),
+                colores: &std::collections::HashMap::new(),
+                desplegable_abierto: None,
+            },
         );
         let hay_azul = segs
             .iter()
@@ -2679,9 +2696,11 @@ mod tests {
             1280.0,
             720.0,
             &std::collections::HashMap::new(),
-            &estados,
-            &colores,
-            None,
+            EstadosLoteUi {
+                estados: &estados,
+                colores: &colores,
+                desplegable_abierto: None,
+            },
         );
         let hay_verde = segs2
             .iter()

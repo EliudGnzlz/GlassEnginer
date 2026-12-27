@@ -142,15 +142,18 @@ fn abrir_append(ruta: &Path) -> io::Result<File> {
     OpenOptions::new().create(true).append(true).open(ruta)
 }
 
+/// Cola de líneas (texto, nivel, puede pausar) para la Consola.
+type ColaConsola = Mutex<VecDeque<(String, &'static str, bool)>>;
+
 /// Cola de líneas WARN/ERROR del logger para la Consola del editor.
 /// Unity muestra en su Console los errores y advertencias reales del
 /// motor y de los scripts; aquí el logger (glass.log) y el panel eran
 /// sistemas desconectados y la Consola marcaba 0 errores con decenas
 /// de ERROR en el log. El formato del logger empuja aquí cada
 /// WARN/ERROR y la app lo drena al panel cada frame.
-static COLA_CONSOLA: OnceLock<Mutex<VecDeque<(String, &'static str, bool)>>> = OnceLock::new();
+static COLA_CONSOLA: OnceLock<ColaConsola> = OnceLock::new();
 
-fn cola_consola() -> &'static Mutex<VecDeque<(String, &'static str, bool)>> {
+fn cola_consola() -> &'static ColaConsola {
     COLA_CONSOLA.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 

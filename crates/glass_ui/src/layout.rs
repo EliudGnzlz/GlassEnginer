@@ -3753,8 +3753,10 @@ mod tests_v5b3 {
             style_extra: String::new(),
             raycast_target: false,
         };
-        let mut boton = UIButtonData::default();
-        boton.style_extra = ":hover{ background-color: #00ff00; }".into();
+        let boton = UIButtonData {
+            style_extra: ":hover{ background-color: #00ff00; }".into(),
+            ..UIButtonData::default()
+        };
         let nodo_boton = NodoDocumento {
             entidad: 2,
             nombre: "Boton".into(),

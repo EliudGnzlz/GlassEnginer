@@ -1792,18 +1792,17 @@ pub fn json_defecto_componente(ent: &EntityData, tipo: TipoComponente) -> Option
             neutralizar_collider(&mut c);
             a_json(&c)
         }
-        TipoComponente::Collider => {
-            let mut c = PhysicsData::default();
-            c.has_rigidbody = false;
-            a_json(&c)
-        }
+        TipoComponente::Collider => a_json(&PhysicsData {
+            has_rigidbody: false,
+            ..PhysicsData::default()
+        }),
     }
 }
 
 /// Mueve el nombre del componente una posición en `components`
 /// (persistido en la escena). El orden visual de tarjetas sigue
 /// dictado por código hasta la Fase C de la auditoría.
-pub fn mover_componente(components: &mut Vec<String>, nombre: &str, arriba: bool) -> bool {
+pub fn mover_componente(components: &mut [String], nombre: &str, arriba: bool) -> bool {
     let Some(i) = components.iter().position(|c| c == nombre) else {
         return false;
     };
@@ -2274,15 +2273,14 @@ pub fn seccion_componente_ext<R>(
             })
             .response
             .on_hover_text("Opciones del componente");
-            if quitable {
-                if ui
+            if quitable
+                && ui
                     .small_button("✕")
                     .on_hover_text("Quitar componente")
                     .clicked()
                 {
                     *accion_out = AccionCabecera::Quitar;
                 }
-            }
         });
     });
     if alternar {
@@ -14703,15 +14701,14 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     .add_component_menu
                                     .clone()
                                     .unwrap_or_else(|| format!("Scripts/{}", clase.name));
-                                if coincide(&clase.name) || coincide(&ruta) {
-                                    if ui.button(format!("§ {ruta}")).clicked() {
+                                if (coincide(&clase.name) || coincide(&ruta))
+                                    && ui.button(format!("§ {ruta}")).clicked() {
                                         entity.add_script(ScriptComponentData {
                                             class_name: clase.full_name.clone(),
                                             ..ScriptComponentData::default()
                                         });
                                         self.show_add_component_menu = false;
                                     }
-                                }
                             }
                         }
 

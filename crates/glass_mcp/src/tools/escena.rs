@@ -741,7 +741,7 @@ pub(crate) fn handler_glass_scene_save(_ctx: &mut ToolCtx<'_>) -> McpResponse {
     McpResponse::error(
         None,
         -32008,
-        format!("glass_scene_save requiere el editor en marcha (modo --mcp-live)"),
+        "glass_scene_save requiere el editor en marcha (modo --mcp-live)".to_string(),
     )
 }
 
@@ -790,7 +790,7 @@ pub(crate) fn handler_glass_scene_new(_ctx: &mut ToolCtx<'_>) -> McpResponse {
     McpResponse::error(
         None,
         -32008,
-        format!("glass_scene_new requiere el editor en marcha (modo --mcp-live)"),
+        "glass_scene_new requiere el editor en marcha (modo --mcp-live)".to_string(),
     )
 }
 

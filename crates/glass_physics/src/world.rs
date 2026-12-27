@@ -4896,13 +4896,10 @@ pub struct RayHit {
 /// Opciones de consulta estilo Unity ya resueltas (el global
 /// queriesHitTriggers/queriesHitBackfaces y el QueryTriggerInteraction
 /// por llamada se resuelven en la fachada C#).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct QueryOptions {
     pub hit_triggers: bool,
     pub hit_backfaces: bool,
-}
-impl Default for QueryOptions {
-    fn default() -> Self { Self { hit_triggers: false, hit_backfaces: false } }
 }
 impl QueryOptions {
     pub fn from_flags(flags: i32) -> Self {
@@ -6084,9 +6081,11 @@ fn convex_hull_sostiene_como_caja() {
             .iter()
             .enumerate()
         {
-            let mut data = WheelData::default();
-            data.radius = 0.35;
-            data.suspension_distance = 0.3;
+            let data = WheelData {
+                radius: 0.35,
+                suspension_distance: 0.3,
+                ..WheelData::default()
+            };
             assert!(world.register_wheel(10 + i as u64, 2, [*x, 0.65, *z], data));
         }
         assert_eq!(world.wheel_count(), 4);
@@ -6109,10 +6108,12 @@ fn convex_hull_sostiene_como_caja() {
         world
             .attach_box_collider(b, [0.5, 0.5, 0.5], &PhysicsMaterial::PROJECT_DEFAULT, "")
             .unwrap();
-        let mut joint = JointData::default();
-        joint.kind = "Fixed".to_string();
-        joint.anchor = [0.5, 0.0, 0.0];
-        joint.connected_anchor = [-0.5, 0.0, 0.0];
+        let joint = JointData {
+            kind: "Fixed".to_string(),
+            anchor: [0.5, 0.0, 0.0],
+            connected_anchor: [-0.5, 0.0, 0.0],
+            ..JointData::default()
+        };
         assert!(world.register_joint(1, Some(2), &joint));
         assert_eq!(world.joint_count(), 1);
         for _ in 0..120 {
@@ -6137,13 +6138,15 @@ fn convex_hull_sostiene_como_caja() {
             .attach_box_collider(a, [0.5, 0.5, 0.5], &PhysicsMaterial::PROJECT_DEFAULT, "")
             .unwrap();
         world.set_mass(a, 5.0);
-        let mut joint = JointData::default();
-        joint.kind = "Spring".to_string();
-        joint.anchor = [0.0, 0.25, 0.0];
-        joint.connected_anchor = [4.15, 1.75, -8.447];
-        joint.auto_configure_connected_anchor = false;
-        joint.spring = 10000.0;
-        joint.damper = 0.5;
+        let joint = JointData {
+            kind: "Spring".to_string(),
+            anchor: [0.0, 0.25, 0.0],
+            connected_anchor: [4.15, 1.75, -8.447],
+            auto_configure_connected_anchor: false,
+            spring: 10000.0,
+            damper: 0.5,
+            ..JointData::default()
+        };
         assert!(world.register_joint(1, None, &joint));
         let mut vmax = 0.0f32;
         for _ in 0..120 {
@@ -7242,8 +7245,8 @@ fn convex_hull_sostiene_como_caja() {
         assert!((suma - 1.0).abs() < 0.01, "baricentricas suman 1: {:?}", con.barycentric);
         // Una de las dos configuraciones es la frontal; la otra debe
         // diferir solo si el impacto era backface.
-        if sin.is_some() {
-            assert_eq!(sin.unwrap().triangle_index, 0);
+        if let Some(sin) = sin {
+            assert_eq!(sin.triangle_index, 0);
         }
     }
 

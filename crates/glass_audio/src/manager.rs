@@ -19,6 +19,9 @@ pub struct SourceInfo {
     pub occluded: bool,
 }
 
+/// Registro de clips de disco: nombre → (ruta, tamaño, mtime).
+type ClipsDeDisco = HashMap<String, (PathBuf, u64, Option<std::time::SystemTime>)>;
+
 pub struct AudioSystem {
     command_queue: Arc<CommandQueue>,
     next_handle: Arc<AtomicU64>,
@@ -31,7 +34,7 @@ pub struct AudioSystem {
     /// Clips registrados desde disco por nombre: (ruta, tamaño, mtime).
     /// Permite reescanear el proyecto al abrirlo y al entrar en Play
     /// sin releer ni redecodificar los que no cambiaron.
-    clips_de_disco: Mutex<HashMap<String, (PathBuf, u64, Option<std::time::SystemTime>)>>,
+    clips_de_disco: Mutex<ClipsDeDisco>,
 }
 
 impl Default for AudioSystem {

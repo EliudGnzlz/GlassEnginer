@@ -787,8 +787,8 @@ pub struct PointerEventFfi {
 /// sus instancias y trabaja sobre la caché de transforms del frame.
 type TickAllScriptsFn = unsafe extern "system" fn(f32);
 /// CanvasUpdatePhase(en_juego) -> i32: fase Canvas general del
-/// motor (puente Canvas/DDOL), espejo de `Canvas.willRenderCanvases`
-/// + `CanvasUpdateRegistry` de Unity. La app la llama UNA vez por
+/// motor (puente Canvas/DDOL), espejo de `Canvas.willRenderCanvases` +
+/// `CanvasUpdateRegistry` de Unity. La app la llama UNA vez por
 /// frame pintado, tras Update/LateUpdate y antes de construir los
 /// lotes UI/render, también en Edit (sin tick de scripts de
 /// usuario) y en pausa. `en_juego` = 1 en Play/standalone, 0 en

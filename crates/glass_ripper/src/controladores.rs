@@ -89,6 +89,16 @@ fn asignar_nombre_estado(
     }
 }
 
+/// Tablas de resolución compartidas por todas las transiciones de un
+/// controlador (destinos por id, defaults y rutas de máquina/capa).
+struct ContextoTransicion<'a> {
+    estado_nombre: &'a HashMap<i64, String>,
+    maquina_defaults: &'a HashMap<i64, String>,
+    maquina_rutas: &'a HashMap<i64, String>,
+    estados: &'a [StateDef],
+    layer_defaults: &'a [Option<String>],
+}
+
 struct Conversor<'a> {
     valores: HashMap<(i32, i64), &'a Value>,
     avisos: Vec<String>,
@@ -671,11 +681,7 @@ impl<'a> Conversor<'a> {
         from: &str,
         layer_idx: usize,
         es_entry: bool,
-        estado_nombre: &HashMap<i64, String>,
-        maquina_defaults: &HashMap<i64, String>,
-        maquina_rutas: &HashMap<i64, String>,
-        estados: &[StateDef],
-        layer_defaults: &[Option<String>],
+        ctx: &ContextoTransicion<'_>,
         out: &mut Vec<TransitionDef>,
     ) {
         let Some(tval) = self.valor(1101, tid) else {
@@ -741,7 +747,7 @@ impl<'a> Conversor<'a> {
         let is_exit = booleano(tval, "m_IsExit");
 
         let to = if let Some(id) = dst_id {
-            match estado_nombre.get(&id) {
+            match ctx.estado_nombre.get(&id) {
                 Some(n) => n.clone(),
                 None => {
                     self.avisar("Transición a estado no encontrado omitida");
@@ -749,7 +755,7 @@ impl<'a> Conversor<'a> {
                 }
             }
         } else if let Some(mid) = dst_machine {
-            match maquina_defaults.get(&mid) {
+            match ctx.maquina_defaults.get(&mid) {
                 Some(n) => n.clone(),
                 None => {
                     self.avisar("Transición a máquina sin default omitida");
@@ -757,7 +763,7 @@ impl<'a> Conversor<'a> {
                 }
             }
         } else if is_exit {
-            match layer_defaults
+            match ctx.layer_defaults
                 .get(layer_idx)
                 .and_then(|x| x.as_ref())
                 .cloned()
@@ -798,9 +804,9 @@ impl<'a> Conversor<'a> {
         // Exit de la máquina que contiene al estado origen (su ruta
         // es el padre de la ruta completa del estado). Destino
         // estado directo: sin callback de máquina, como en Unity.
-        let via_machine = dst_machine.and_then(|mid| maquina_rutas.get(&mid).cloned());
+        let via_machine = dst_machine.and_then(|mid| ctx.maquina_rutas.get(&mid).cloned());
         let exit_machine = if is_exit {
-            estados
+            ctx.estados
                 .iter()
                 .find(|e| e.name == from)
                 .and_then(|e| e.full_path.rsplit_once('.').map(|(padre, _)| padre.to_string()))
@@ -1047,6 +1053,13 @@ pub fn convertir_controlador_docs(
         .ok_or_else(|| "El AnimatorController no contiene estados convertibles".to_string())?;
 
     let mut transitions = Vec::new();
+    let ctx_transicion = ContextoTransicion {
+        estado_nombre: &reco.estado_nombre,
+        maquina_defaults: &maquina_defaults,
+        maquina_rutas: &maquina_rutas,
+        estados: &reco.estados,
+        layer_defaults: &layer_defaults,
+    };
 
     for id in &reco.estado_ids {
         let Some(from) = reco.estado_nombre.get(id).cloned() else {
@@ -1063,11 +1076,7 @@ pub fn convertir_controlador_docs(
                 &from,
                 layer_idx,
                 false,
-                &reco.estado_nombre,
-                &maquina_defaults,
-                &maquina_rutas,
-                &reco.estados,
-                &layer_defaults,
+                &ctx_transicion,
                 &mut transitions,
             );
         }
@@ -1080,11 +1089,7 @@ pub fn convertir_controlador_docs(
                 "*",
                 m.layer_idx,
                 false,
-                &reco.estado_nombre,
-                &maquina_defaults,
-                &maquina_rutas,
-                &reco.estados,
-                &layer_defaults,
+                &ctx_transicion,
                 &mut transitions,
             );
         }
@@ -1094,11 +1099,7 @@ pub fn convertir_controlador_docs(
                 "*",
                 m.layer_idx,
                 true,
-                &reco.estado_nombre,
-                &maquina_defaults,
-                &maquina_rutas,
-                &reco.estados,
-                &layer_defaults,
+                &ctx_transicion,
                 &mut transitions,
             );
         }
