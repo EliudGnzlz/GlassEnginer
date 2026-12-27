@@ -300,9 +300,13 @@ static EN_CRASH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// del JIT y encadena a este los fallos que no son suyos, así que
 /// una NullReferenceException C# sigue capturable como en Unity y
 /// solo el fallo nativo real llega aquí. Escribe señal, si_addr y
-/// backtrace nativo en `glass_crash.log` y stderr con llamadas
-/// async-signal-safe, restaura el handler por defecto y relanza la
-/// señal: el código de salida y el core quedan como sin manejador.
+/// backtrace nativo en `glass_crash.log` y stderr, restaura el
+/// handler por defecto y relanza la señal (SA_NODEFER): muerte por
+/// señal y core como sin manejador. La cabecera se escribe con
+/// llamadas async-signal-safe; `backtrace`/`backtrace_symbols_fd`
+/// NO lo son (pueden tomar locks de malloc/dl), así que van después
+/// de la cabecera ya en disco y con un `alarm` de guarda: si el
+/// unwinder deadlockea, SIGALRM mata el proceso en vez de colgarlo.
 #[cfg(unix)]
 extern "C" fn manejador_crash(
     senal: libc::c_int,
@@ -342,27 +346,35 @@ extern "C" fn manejador_crash(
         empujar(entero_decimal(tid as i64).as_bytes());
         empujar(b"\nBacktrace nativo:\n");
 
-        let mut marcos: [*mut libc::c_void; 64] = [std::ptr::null_mut(); 64];
-        let total = libc::backtrace(marcos.as_mut_ptr(), marcos.len() as i32);
-
+        // Cabecera primero, ya en disco, antes del unwinder.
+        let mut fd_crash = -1;
         if let Some(ruta) = RUTA_CRASH_C.get() {
-            let fd = libc::open(
+            fd_crash = libc::open(
                 ruta.as_ptr(),
                 libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
                 0o644,
             );
-            if fd >= 0 {
-                libc::write(fd, buf.as_ptr() as *const libc::c_void, n);
-                if total > 0 {
-                    libc::backtrace_symbols_fd(marcos.as_ptr(), total, fd);
-                }
-                libc::write(fd, b"\n".as_ptr() as *const libc::c_void, 1);
-                libc::close(fd);
+            if fd_crash >= 0 {
+                libc::write(fd_crash, buf.as_ptr() as *const libc::c_void, n);
             }
         }
         libc::write(2, buf.as_ptr() as *const libc::c_void, n);
+
+        // Guarda anti-deadlock del unwinder (no async-signal-safe).
+        libc::signal(libc::SIGALRM, libc::SIG_DFL);
+        libc::alarm(5);
+        let mut marcos: [*mut libc::c_void; 64] = [std::ptr::null_mut(); 64];
+        let total = libc::backtrace(marcos.as_mut_ptr(), marcos.len() as i32);
         if total > 0 {
+            if fd_crash >= 0 {
+                libc::backtrace_symbols_fd(marcos.as_ptr(), total, fd_crash);
+            }
             libc::backtrace_symbols_fd(marcos.as_ptr(), total, 2);
+        }
+        libc::alarm(0);
+        if fd_crash >= 0 {
+            libc::write(fd_crash, b"\n".as_ptr() as *const libc::c_void, 1);
+            libc::close(fd_crash);
         }
 
         libc::signal(senal, libc::SIG_DFL);
@@ -445,7 +457,11 @@ fn instalar_manejador_crash(ruta_crash: &Path) {
             // (SEGV_ACCERR medido con strace, sonda GLASS_CRASH_TEST).
             // En la pila normal el informe cabe de sobra; un overflow
             // de pila genuino queda para el guard de Rust/CoreCLR.
-            accion.sa_flags = libc::SA_SIGINFO;
+            // SA_NODEFER: sin él la señal queda bloqueada dentro del
+            // manejador, el raise tras SIG_DFL no entrega y el
+            // proceso sale con _exit(128+N) sin core ni WIFSIGNALED
+            // (medido: returncode 139, no -11).
+            accion.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER;
             libc::sigemptyset(&mut accion.sa_mask);
             if libc::sigaction(senal, &accion, std::ptr::null_mut()) != 0 {
                 log::warn!("sigaction({}) de crash falló", nombre_senal(senal));
