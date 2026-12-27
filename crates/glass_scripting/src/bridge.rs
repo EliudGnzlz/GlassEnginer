@@ -2802,7 +2802,7 @@ pub fn linea_log_cursor(obs: &CursorObservabilidad) -> String {
         _ => "none",
     };
     format!(
-        "Cursor: requested_mode={} requested_visible={} effective_mode={} commanded_visible={} grab_actual={} grab_error={} mismatch={} released_by_escape={} window_focused={} last_reason={}",
+        "Cursor: requested_mode={} requested_visible={} effective_mode={} commanded_visible={} grab_actual={} grab_error={} mismatch={} released_by_escape={} window_focused={} focus_changes={} grab_changes={} winit_keyboard_events={} winit_mouse_button_events={} winit_mouse_motion_events={} last_reason={}",
         modo(obs.solicitado_modo),
         obs.solicitado_visible,
         modo(obs.efectivo_modo),
@@ -2816,8 +2816,25 @@ pub fn linea_log_cursor(obs: &CursorObservabilidad) -> String {
             Some(false) => "false",
             None => "unknown",
         },
+        obs.cambios_foco,
+        obs.cambios_grab,
+        obs.eventos_teclado,
+        obs.eventos_raton,
+        obs.eventos_movimiento,
         obs.ultimo_motivo,
     )
+}
+
+/// Clave de deduplicación del log: la línea sin los contadores
+/// (que suben con cada evento winit y no deben loguear por frame).
+fn clave_log_cursor(obs: &CursorObservabilidad) -> String {
+    let mut sin = obs.clone();
+    sin.cambios_foco = 0;
+    sin.cambios_grab = 0;
+    sin.eventos_teclado = 0;
+    sin.eventos_raton = 0;
+    sin.eventos_movimiento = 0;
+    linea_log_cursor(&sin)
 }
 
 static CURSOR_LOG_ULTIMA: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -2837,11 +2854,11 @@ pub fn publicar_cursor_observabilidad(mut nueva: CursorObservabilidad) {
             + u64::from(actual.grab_actual != nueva.grab_actual);
         *actual = nueva.clone();
     }
-    let linea = linea_log_cursor(&nueva);
+    let clave = clave_log_cursor(&nueva);
     if let Ok(mut ultima) = CURSOR_LOG_ULTIMA.lock() {
-        if ultima.as_deref() != Some(linea.as_str()) {
-            log::info!("{linea}");
-            *ultima = Some(linea);
+        if ultima.as_deref() != Some(clave.as_str()) {
+            log::info!("{}", linea_log_cursor(&nueva));
+            *ultima = Some(clave);
         }
     }
 }
@@ -2983,7 +3000,7 @@ mod cursor_observabilidad_tests {
     fn linea_log_cursor_campos_exactos() {
         assert_eq!(
             linea_log_cursor(&obs(Some(1), Some(true))),
-            "Cursor: requested_mode=locked requested_visible=false effective_mode=locked commanded_visible=false grab_actual=locked grab_error=- mismatch=false released_by_escape=false window_focused=true last_reason=test"
+            "Cursor: requested_mode=locked requested_visible=false effective_mode=locked commanded_visible=false grab_actual=locked grab_error=- mismatch=false released_by_escape=false window_focused=true focus_changes=0 grab_changes=0 winit_keyboard_events=0 winit_mouse_button_events=0 winit_mouse_motion_events=0 last_reason=test"
         );
         let caida = linea_log_cursor(&obs(Some(2), Some(false)));
         assert!(caida.contains("grab_actual=confined"), "{caida}");

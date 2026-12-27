@@ -182,6 +182,32 @@ internal static class SerializedFields
         return unico;
     }
 
+    /// <summary>
+    /// Un sobre solo se desenvuelve si el destino puede ser un
+    /// [SerializeReference]: nunca diccionarios, object, JsonElement
+    /// ni tipos valor (un diccionario del usuario con claves
+    /// rid/type/data conserva su conversión normal). Con tipo
+    /// concreto resuelto exige asignabilidad; sin resolver solo
+    /// aplica a destinos abstractos/interfaz (aviso y null).
+    /// </summary>
+    private static bool SobreAplicable(Type tipo, string clase, string ns, string asm,
+        JsonElement datos, long rid)
+    {
+        if (tipo.IsValueType || tipo == typeof(object) || tipo == typeof(string)
+            || tipo == typeof(JsonElement)
+            || (tipo.IsGenericType
+                && tipo.GetGenericTypeDefinition() == typeof(Dictionary<,>))
+            || typeof(System.Collections.IDictionary).IsAssignableFrom(tipo))
+            return false;
+        if (rid < 0 || datos.ValueKind == JsonValueKind.Null
+            || string.IsNullOrEmpty(clase))
+            return true;
+        Type? concreto = ResolverTipoReferenciado(clase, ns, asm);
+        if (concreto is null)
+            return tipo.IsAbstract || tipo.IsInterface;
+        return tipo.IsAssignableFrom(concreto);
+    }
+
     /// <summary>Campos desconocidos preservados lateralmente para el objeto.</summary>
     internal static IReadOnlyDictionary<string, JsonElement>? Desconocidos(object target)
         => s_desconocidos.TryGetValue(target, out CamposDesconocidos? tabla) ? tabla.Valores : null;
@@ -573,7 +599,9 @@ internal static class SerializedFields
         // que un campo abstracto/interfaz (o lista/array de ellos)
         // es convertible aunque haya varias subclases. Sin esto el
         // grafo polimórfico nacía sin parámetros ni módulos.
-        if (EsSobreReferenciado(valor, out _, out _, out _, out _, out _))
+        if (EsSobreReferenciado(valor, out long ridE, out string claseE,
+                out string nsE, out string asmE, out JsonElement datosE)
+            && SobreAplicable(tipo, claseE, nsE, asmE, datosE, ridE))
             return null;
         if ((tipo.IsArray || EsLista(tipo, out _))
             && valor.ValueKind == JsonValueKind.Array)
@@ -584,7 +612,9 @@ internal static class SerializedFields
             foreach (JsonElement item in valor.EnumerateArray())
             {
                 if (item.ValueKind == JsonValueKind.Null
-                    || EsSobreReferenciado(item, out _, out _, out _, out _, out _))
+                    || (EsSobreReferenciado(item, out long ridI, out string claseI,
+                            out string nsI, out string asmI, out JsonElement datosI)
+                        && SobreAplicable(elemento, claseI, nsI, asmI, datosI, ridI)))
                     continue;
                 string? razonItem = RazonNoConvertible(elemento, item, conResolver);
                 if (razonItem is not null)
@@ -1124,14 +1154,15 @@ internal static class SerializedFields
         // referencia nula. Tipo no resuelto o no asignable: null
         // con aviso, nunca instancia vacía del tipo declarado.
         if (EsSobreReferenciado(valor, out long rid, out string claseRef,
-                out string nsRef, out string asmRef, out JsonElement datosRef))
+                out string nsRef, out string asmRef, out JsonElement datosRef)
+            && SobreAplicable(tipo, claseRef, nsRef, asmRef, datosRef, rid))
         {
             if (rid < 0 || datosRef.ValueKind == JsonValueKind.Null
                 || string.IsNullOrEmpty(claseRef))
                 return null;
             var cache = CacheReferenciadosActual;
             if (cache is not null && cache.TryGetValue(rid, out object? compartido))
-                return compartido;
+                return tipo.IsInstanceOfType(compartido) ? compartido : null;
             Type? concreto = ResolverTipoReferenciado(claseRef, nsRef, asmRef);
             if (concreto is null || concreto.IsAbstract || concreto.IsInterface
                 || !tipo.IsAssignableFrom(concreto))
@@ -1158,13 +1189,21 @@ internal static class SerializedFields
             && !valor.TryGetProperty("data", out _))
         {
             if (ridSolo < 0)
-                return null;
+                return tipo.IsValueType ? Activator.CreateInstance(tipo) : null;
             if (CacheReferenciadosActual is { } cacheSolo
-                && cacheSolo.TryGetValue(ridSolo, out object? yaCreado))
+                && cacheSolo.TryGetValue(ridSolo, out object? yaCreado)
+                && tipo.IsInstanceOfType(yaCreado))
                 return yaCreado;
-            warnOnce($"fields|referenciado|rid-solo|{tipo.FullName}",
-                $"[SerializeReference] rid {ridSolo} sin datos para {tipo.Name}; se deja en null");
-            return null;
+            if (!tipo.IsAbstract && !tipo.IsInterface)
+            {
+                // Struct ajeno {rid}: conversión normal de sus campos.
+            }
+            else
+            {
+                warnOnce($"fields|referenciado|rid-solo|{tipo.FullName}",
+                    $"[SerializeReference] rid {ridSolo} sin datos para {tipo.Name}; se deja en null");
+                return null;
+            }
         }
 
         // Convergencia: una referencia `{fileID, guid}` (etiqueta `$ref`,

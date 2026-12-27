@@ -101,6 +101,15 @@ fn expandir_referencias_serializadas(valor: &mut Value) {
     let Some(mapa) = valor.as_mapping_mut() else {
         return;
     };
+    // Solo es registro SerializeReference si trae RefIds: un campo
+    // del usuario llamado `references` sin esa forma no se toca.
+    let es_registro = mapa
+        .get(Value::String("references".to_string()))
+        .and_then(|r| campo(r, "RefIds"))
+        .is_some_and(Value::is_sequence);
+    if !es_registro {
+        return;
+    }
     let Some(registro) = mapa.remove(Value::String("references".to_string())) else {
         return;
     };
@@ -144,6 +153,12 @@ fn expandir_valor(
                     .and_then(entero_valor)
                 {
                     if prof >= PROF_MAX_REFERENCIADO {
+                        return;
+                    }
+                    // rid positivo sin entrada: no es un referenciado
+                    // de este documento (struct ajeno {rid} o dato
+                    // corrupto); se deja intacto, no se anula.
+                    if rid >= 0 && !entradas.contains_key(&rid) {
                         return;
                     }
                     let (tipo, mut datos) = if rid < 0 {
@@ -499,9 +514,11 @@ MeshRenderer:
             campo(hijo, "type").and_then(|t| texto_de(t, "class")).as_deref(),
             Some("ParametroTrigger")
         );
-        // rid -2 y rid sin entrada: referencia nula explícita.
+        // rid -2: referencia nula explícita. Rid positivo sin
+        // entrada: intacto (struct ajeno {rid}, no se anula).
         assert!(campo(&params[2], "data").is_some_and(Value::is_null));
-        assert!(campo(&params[3], "data").is_some_and(Value::is_null));
+        assert_eq!(entero_de(&params[3], "rid"), Some(99));
+        assert!(campo(&params[3], "data").is_none());
         // Compartido: mismo rid conservado para la identidad runtime.
         assert_eq!(
             campo(v, "m_Compartido").and_then(|c| entero_de(c, "rid")),
