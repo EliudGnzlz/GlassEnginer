@@ -777,7 +777,9 @@ enum EntradaMaquina {
     /// MachineEnter nuevo.
     Directa,
     /// Transición al nodo de esta máquina (`via_machine`): se entra
-    /// por su Entry y el de sus ancestros.
+    /// por su Entry y el de las sub-máquinas a las que encadena su
+    /// estado por defecto. Los ancestros no se anuncian: su Entry
+    /// no se cruza en esta transición.
     Via(String),
 }
 
@@ -1009,9 +1011,11 @@ impl AnimatorData {
             let por_entry = match entrada {
                 EntradaMaquina::Completa => true,
                 EntradaMaquina::Directa => false,
-                // Entry de la máquina destino y de sus ancestros.
+                // Entry de la máquina destino y de las sub-máquinas
+                // descendientes que contienen al estado (cadena de
+                // Entry por defecto), nunca de sus ancestros.
                 EntradaMaquina::Via(via) => {
-                    via == &path || via.starts_with(&format!("{path}."))
+                    &path == via || path.starts_with(&format!("{via}."))
                 }
             };
             if !por_entry || self.smb_machines_announced.iter().any(|p| p == &path) {
@@ -1120,10 +1124,15 @@ impl AnimatorData {
             let por_exit = match salida {
                 SalidaMaquina::Completa => true,
                 SalidaMaquina::Directa => false,
-                // Exit de la máquina declarada y de las anidadas
-                // dentro de ella que se abandonan con ella.
+                // Exit de la máquina declarada, de las anidadas
+                // dentro de ella y de los ancestros que también se
+                // abandonan en la misma salida anidada (cadena de
+                // Exit hacia fuera): ninguna anunciada se retira en
+                // silencio.
                 SalidaMaquina::ViaExit(exit) => {
-                    exit == &path || path.starts_with(&format!("{exit}."))
+                    exit == &path
+                        || path.starts_with(&format!("{exit}."))
+                        || exit.starts_with(&format!("{path}."))
                 }
             };
             if !por_exit || !anunciada {
@@ -2633,6 +2642,78 @@ mod tests_eventos {
             kinds(&out),
             vec![StateCallbackKind::Exit, StateCallbackKind::Enter]
         );
+    }
+
+
+    #[test]
+    fn smb_entry_exit_anidados_sin_falsos_ni_perdidos() {
+        // Peces: entrar por Entry de SM.Sub anuncia Sub y la
+        // sub-máquina encadenada Inner, pero no un ancestro que se
+        // entró directo; salir por Exit de Inner hacia fuera de SM
+        // emite MachineExit de Inner, Sub y SM, ninguno en silencio.
+        let mk = |name: &str, full: &str| {
+            let mut e = estado(name, "idle", true);
+            e.full_path = full.to_string();
+            e
+        };
+        let tr = |from: &str, to: &str, param: &str| TransitionDef {
+            from: from.to_string(),
+            to: to.to_string(),
+            conditions: vec![Condition {
+                param: param.to_string(),
+                op: ConditionOp::Eq,
+                value: 1.0,
+            }],
+            fade: 0.0,
+            exit_time: None,
+            via_machine: None,
+            exit_machine: None,
+        };
+        let mut via = tr("fuera", "idle", "go");
+        via.via_machine = Some("SM.Sub".to_string());
+        let mut salida = tr("idle", "lejos", "out");
+        salida.exit_machine = Some("SM.Sub.Inner".to_string());
+        let c = AnimatorController {
+            parameters: vec![
+                ParamDef { name: "go".to_string(), kind: ParamKind::Bool, default: 0.0 },
+                ParamDef { name: "out".to_string(), kind: ParamKind::Bool, default: 0.0 },
+            ],
+            states: vec![
+                mk("fuera", "SM.Fuera"),
+                mk("idle", "SM.Sub.Inner.Idle"),
+                mk("lejos", "Lejos"),
+            ],
+            transitions: vec![via, salida],
+            default_state: "fuera".to_string(),
+            layers: Vec::new(),
+            state_machines: vec![
+                StateMachineDef { path: "SM".to_string(), layer_index: 0, behaviours: Vec::new() },
+                StateMachineDef { path: "SM.Sub".to_string(), layer_index: 0, behaviours: Vec::new() },
+                StateMachineDef { path: "SM.Sub.Inner".to_string(), layer_index: 0, behaviours: Vec::new() },
+            ],
+        };
+        let mut a = AnimatorData::default();
+        let out = a.advance(0.0, &c, dur);
+        assert_eq!(out.state_callbacks[0].full_path, "SM");
+        a.params.insert("go".to_string(), 1.0);
+        let out = a.advance(0.1, &c, dur);
+        let enters: Vec<_> = out
+            .state_callbacks
+            .iter()
+            .filter(|e| e.kind == StateCallbackKind::MachineEnter)
+            .map(|e| e.full_path.as_str())
+            .collect();
+        assert_eq!(enters, vec!["SM.Sub", "SM.Sub.Inner"]);
+        a.params.insert("go".to_string(), 0.0);
+        a.params.insert("out".to_string(), 1.0);
+        let out = a.advance(0.1, &c, dur);
+        let exits: Vec<_> = out
+            .state_callbacks
+            .iter()
+            .filter(|e| e.kind == StateCallbackKind::MachineExit)
+            .map(|e| e.full_path.as_str())
+            .collect();
+        assert_eq!(exits, vec!["SM.Sub.Inner", "SM.Sub", "SM"]);
     }
 
     #[test]
