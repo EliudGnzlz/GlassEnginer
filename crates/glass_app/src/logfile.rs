@@ -247,8 +247,216 @@ pub fn iniciar() -> PathBuf {
     }
 
     instalar_hook_panico(ruta.clone(), ruta_crash());
+    instalar_manejador_crash(&ruta_crash());
     ruta
 }
+
+/// Nombre corto de una señal fatal, para el informe de crash.
+pub fn nombre_senal(senal: i32) -> &'static str {
+    match senal {
+        4 => "SIGILL",
+        6 => "SIGABRT",
+        7 => "SIGBUS",
+        8 => "SIGFPE",
+        11 => "SIGSEGV",
+        _ => "SIG?",
+    }
+}
+
+/// Cabecera del informe de crash nativo: señal, código, dirección del
+/// fallo, proceso e hilo. El manejador la escribe por piezas sin
+/// asignar; esta composición pura es la referencia probada en test.
+#[cfg(test)]
+pub fn cabecera_crash(senal: i32, codigo: i32, direccion: usize, pid: i32, tid: i32) -> String {
+    format!(
+        "CRASH NATIVO: {} ({}) si_code={} si_addr=0x{:x} pid={} tid={}\nBacktrace nativo:\n",
+        nombre_senal(senal),
+        senal,
+        codigo,
+        direccion,
+        pid,
+        tid
+    )
+}
+
+/// Ruta de `glass_crash.log` para el manejador de señales, guardada
+/// como C string al instalar: dentro del manejador solo caben
+/// llamadas async-signal-safe, nada de asignar ni bloquear.
+#[cfg(unix)]
+static RUTA_CRASH_C: OnceLock<std::ffi::CString> = OnceLock::new();
+
+/// Guarda de reentrada del manejador: un segundo fallo dentro del
+/// propio informe sale de inmediato en vez de recursar.
+#[cfg(unix)]
+static EN_CRASH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Manejador de señales fatales (SIGSEGV/SIGABRT/SIGBUS/SIGFPE/
+/// SIGILL). El hook de pánico no ve un segfault nativo: sin esto, la
+/// caída intermitente al entrar en Play (medida en la .112, sin
+/// frecuencia ni backtrace cazados) no dejaba ningún rastro.
+///
+/// Se instala al arrancar, ANTES de inicializar CoreCLR: el runtime
+/// instala después su propio handler SIGSEGV para los null-checks
+/// del JIT y encadena a este los fallos que no son suyos, así que
+/// una NullReferenceException C# sigue capturable como en Unity y
+/// solo el fallo nativo real llega aquí. Escribe señal, si_addr y
+/// backtrace nativo en `glass_crash.log` y stderr con llamadas
+/// async-signal-safe, restaura el handler por defecto y relanza la
+/// señal: el código de salida y el core quedan como sin manejador.
+#[cfg(unix)]
+extern "C" fn manejador_crash(
+    senal: libc::c_int,
+    info: *mut libc::siginfo_t,
+    _contexto: *mut libc::c_void,
+) {
+    use std::sync::atomic::Ordering;
+    unsafe {
+        if EN_CRASH.swap(true, Ordering::SeqCst) {
+            libc::_exit(128 + senal);
+        }
+        let (codigo, direccion) = if info.is_null() {
+            (0, 0usize)
+        } else {
+            ((*info).si_code, (*info).si_addr() as usize)
+        };
+        let tid = libc::syscall(libc::SYS_gettid) as i32;
+        // Formato manual en buffer fijo: format! asigna y no es
+        // async-signal-safe. La cabecera pura de arriba es la misma
+        // composición para el test; aquí se escribe por piezas.
+        let mut buf = [0u8; 256];
+        let mut n = 0usize;
+        let mut empujar = |texto: &[u8]| {
+            let cabe = texto.len().min(buf.len() - n);
+            buf[n..n + cabe].copy_from_slice(&texto[..cabe]);
+            n += cabe;
+        };
+        empujar(b"CRASH NATIVO: ");
+        empujar(nombre_senal(senal).as_bytes());
+        empujar(b" si_code=");
+        empujar(entero_decimal(codigo as i64).as_bytes());
+        empujar(b" si_addr=0x");
+        empujar(hexadecimal(direccion).as_bytes());
+        empujar(b" pid=");
+        empujar(entero_decimal(libc::getpid() as i64).as_bytes());
+        empujar(b" tid=");
+        empujar(entero_decimal(tid as i64).as_bytes());
+        empujar(b"\nBacktrace nativo:\n");
+
+        let mut marcos: [*mut libc::c_void; 64] = [std::ptr::null_mut(); 64];
+        let total = libc::backtrace(marcos.as_mut_ptr(), marcos.len() as i32);
+
+        if let Some(ruta) = RUTA_CRASH_C.get() {
+            let fd = libc::open(
+                ruta.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
+                0o644,
+            );
+            if fd >= 0 {
+                libc::write(fd, buf.as_ptr() as *const libc::c_void, n);
+                if total > 0 {
+                    libc::backtrace_symbols_fd(marcos.as_ptr(), total, fd);
+                }
+                libc::write(fd, b"\n".as_ptr() as *const libc::c_void, 1);
+                libc::close(fd);
+            }
+        }
+        libc::write(2, buf.as_ptr() as *const libc::c_void, n);
+        if total > 0 {
+            libc::backtrace_symbols_fd(marcos.as_ptr(), total, 2);
+        }
+
+        libc::signal(senal, libc::SIG_DFL);
+        libc::raise(senal);
+        libc::_exit(128 + senal);
+    }
+}
+
+/// Decimal sin asignar: devuelve los dígitos en un buffer del stack
+/// envuelto en un array con su longitud útil al principio. Solo para
+/// el manejador de señales; el resto usa `cabecera_crash`.
+#[cfg(unix)]
+fn entero_decimal(mut valor: i64) -> EnteroTexto {
+    let mut digitos = [b'0'; 24];
+    let negativo = valor < 0;
+    if negativo {
+        valor = -valor;
+    }
+    let mut i = digitos.len();
+    loop {
+        i -= 1;
+        digitos[i] = b'0' + (valor % 10) as u8;
+        valor /= 10;
+        if valor == 0 {
+            break;
+        }
+    }
+    if negativo {
+        i -= 1;
+        digitos[i] = b'-';
+    }
+    EnteroTexto { digitos, inicio: i }
+}
+
+#[cfg(unix)]
+fn hexadecimal(mut valor: usize) -> EnteroTexto {
+    let mut digitos = [b'0'; 24];
+    let mut i = digitos.len();
+    loop {
+        i -= 1;
+        let resto = (valor & 0xf) as u8;
+        digitos[i] = if resto < 10 { b'0' + resto } else { b'a' + resto - 10 };
+        valor >>= 4;
+        if valor == 0 {
+            break;
+        }
+    }
+    EnteroTexto { digitos, inicio: i }
+}
+
+#[cfg(unix)]
+struct EnteroTexto {
+    digitos: [u8; 24],
+    inicio: usize,
+}
+
+#[cfg(unix)]
+impl EnteroTexto {
+    fn as_bytes(&self) -> &[u8] {
+        &self.digitos[self.inicio..]
+    }
+}
+
+/// Instala el manejador de crash nativo. Idempotente en la práctica:
+/// `iniciar` corre una vez por proceso. En Windows no hay señales
+/// POSIX y el volcado nativo queda declarado fuera de este bloque;
+/// el hook de pánico sigue cubriendo los pánicos Rust allí.
+#[cfg(unix)]
+fn instalar_manejador_crash(ruta_crash: &Path) {
+    if let Ok(c) = std::ffi::CString::new(ruta_crash.as_os_str().as_encoded_bytes()) {
+        let _ = RUTA_CRASH_C.set(c);
+    }
+    unsafe {
+        for senal in [libc::SIGSEGV, libc::SIGABRT, libc::SIGBUS, libc::SIGFPE, libc::SIGILL] {
+            let mut accion: libc::sigaction = std::mem::zeroed();
+            accion.sa_sigaction = manejador_crash as *const () as usize;
+            // Sin SA_ONSTACK: la altstack que hereda el hilo
+            // principal es la del guard de Rust (pequeña, con página
+            // de guarda) y el manejador faultaba al entrar en ella
+            // (SEGV_ACCERR medido con strace, sonda GLASS_CRASH_TEST).
+            // En la pila normal el informe cabe de sobra; un overflow
+            // de pila genuino queda para el guard de Rust/CoreCLR.
+            accion.sa_flags = libc::SA_SIGINFO;
+            libc::sigemptyset(&mut accion.sa_mask);
+            if libc::sigaction(senal, &accion, std::ptr::null_mut()) != 0 {
+                log::warn!("sigaction({}) de crash falló", nombre_senal(senal));
+            }
+        }
+    }
+    log::info!("Manejador de crash nativo instalado (SIGSEGV/SIGABRT/SIGBUS/SIGFPE/SIGILL)");
+}
+
+#[cfg(not(unix))]
+fn instalar_manejador_crash(_ruta_crash: &Path) {}
 
 /// Añade al hook de pánico existente la escritura del informe completo
 /// (línea, hilo y backtrace) en el registro y en `glass_crash.log`.
@@ -301,6 +509,24 @@ mod tests {
         assert!(informe.starts_with("PANIC: boom (en src/main.rs:42)\n"));
         assert!(informe.contains("Hilo: main\n"));
         assert!(informe.contains("Backtrace:\n  0: frame_uno\n  1: frame_dos"));
+    }
+
+    #[test]
+    fn cabecera_crash_lleva_senal_direccion_y_hilo() {
+        let cabecera = cabecera_crash(11, 1, 0xdead, 42, 43);
+        assert!(cabecera.starts_with("CRASH NATIVO: SIGSEGV (11) si_code=1 si_addr=0xdead pid=42 tid=43\n"));
+        assert!(cabecera.contains("Backtrace nativo:\n"));
+        assert_eq!(nombre_senal(6), "SIGABRT");
+        assert_eq!(nombre_senal(99), "SIG?");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn entero_y_hexadecimal_sin_asignar() {
+        assert_eq!(entero_decimal(0).as_bytes(), b"0");
+        assert_eq!(entero_decimal(-12345).as_bytes(), b"-12345");
+        assert_eq!(hexadecimal(0).as_bytes(), b"0");
+        assert_eq!(hexadecimal(0xdead_beef).as_bytes(), b"deadbeef");
     }
 
     #[test]

@@ -22169,6 +22169,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         panic!("pánico de prueba del hook (GLASS_PANIC_TEST)");
     }
 
+    // Sonda del manejador de crash nativo (solo depuración, mismo
+    // patrón que GLASS_PANIC_TEST): GLASS_CRASH_TEST=segv|abort|bus|
+    // fpe|ill levanta la señal nada más arrancar para verificar que
+    // el informe con backtrace queda en glass_crash.log y que el
+    // proceso muere con la señal, no con un exit limpio.
+    #[cfg(all(debug_assertions, unix))]
+    if let Ok(sonda) = std::env::var("GLASS_CRASH_TEST") {
+        let senal = match sonda.as_str() {
+            "segv" => libc::SIGSEGV,
+            "abort" => libc::SIGABRT,
+            "bus" => libc::SIGBUS,
+            "fpe" => libc::SIGFPE,
+            "ill" => libc::SIGILL,
+            _ => 0,
+        };
+        if senal != 0 {
+            unsafe { libc::raise(senal) };
+        }
+    }
+
     let args: Vec<String> = std::env::args().collect();
 
     // Modo hijo de la sonda de GPU: ejecuta la secuencia gráfica arriesgada
