@@ -194,7 +194,7 @@ namespace GlassEngine.Core.Scripts
             r.VectorHashX = porHash.x;
             r.VectorHashY = porHash.y;
             r.VectorHashZ = porHash.z;
-            Object.Destroy(go);
+            UnityEngine.Object.Destroy(go);
 
             // Cursor de la fachada: lockState/visible ida y vuelta.
             Cursor.lockState = CursorLockMode.Locked;
