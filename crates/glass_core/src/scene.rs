@@ -4328,10 +4328,20 @@ pub struct AnimatorData {
     /// recibió OnStateExit. Lo mantiene `advance`.
     #[serde(skip)]
     pub smb_exiting: Option<String>,
-    /// StateMachineBehaviours: paths de state machines con
-    /// OnStateMachineEnter emitido y sin OnStateMachineExit.
+    /// StateMachineBehaviours: paths de las máquinas que contienen
+    /// a algún estado activo (contención, se haya anunciado o no).
     #[serde(skip)]
     pub smb_machines: Vec<String>,
+    /// StateMachineBehaviours: máquinas con OnStateMachineEnter
+    /// emitido y sin OnStateMachineExit (solo se anuncia al cruzar
+    /// el Entry, como en Unity).
+    #[serde(skip)]
+    pub smb_machines_announced: Vec<String>,
+    /// StateMachineBehaviours: máquina cuyo Exit cruza la transición
+    /// que dejó saliente a `smb_exiting` en un fundido; `None` si la
+    /// salida es directa (sin OnStateMachineExit).
+    #[serde(skip)]
+    pub smb_exit_machine: Option<String>,
 }
 
 impl Default for AnimatorData {
@@ -4356,6 +4366,8 @@ impl Default for AnimatorData {
             smb_entered: None,
             smb_exiting: None,
             smb_machines: Vec::new(),
+            smb_machines_announced: Vec::new(),
+            smb_exit_machine: None,
         }
     }
 }

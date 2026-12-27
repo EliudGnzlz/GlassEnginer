@@ -1727,8 +1727,12 @@ private static InputAxisCountDelegate? _inputAxisCount;
     {
         public string Name { get; set; } = string.Empty;
         public string FullPath { get; set; } = string.Empty;
+        /// <summary>Animator.StringToHash(FullPath), calculado en el motor.</summary>
+        public int FullPathHash { get; set; }
         public string ShortName { get; set; } = string.Empty;
+        public int ShortNameHash { get; set; }
         public string Tag { get; set; } = string.Empty;
+        public int TagHash { get; set; }
         public int LayerIndex { get; set; }
         public float Speed { get; set; }
         public float Length { get; set; }
@@ -1756,6 +1760,14 @@ private static InputAxisCountDelegate? _inputAxisCount;
     {
         public ulong Generacion;
         public string Controller = string.Empty;
+        /// <summary>
+        /// Huella del JSON de metadatos vigente: si el controlador
+        /// cambia de contenido (capas, estados, clips, behaviours)
+        /// aunque conserve el nombre, la huella cambia y el registro
+        /// se reconstruye; nunca se sirven datos viejos.
+        /// </summary>
+        public ulong Huella;
+        public SmbMetadata? Meta;
         public List<SmbAdjunto> Adjuntos = new();
     }
 
@@ -1783,6 +1795,33 @@ private static InputAxisCountDelegate? _inputAxisCount;
             v.TryGetInt32(out int n))
             return n;
         return porDefecto;
+    }
+
+    /// <summary>Entero opcional: null si el campo no viene o no es número.</summary>
+    private static int? LeerIntSmbOpt(JsonElement obj, string nombre)
+    {
+        if (obj.ValueKind == JsonValueKind.Object &&
+            obj.TryGetProperty(nombre, out JsonElement v) &&
+            v.ValueKind == JsonValueKind.Number &&
+            v.TryGetInt32(out int n))
+            return n;
+        return null;
+    }
+
+    /// <summary>Huella FNV-1a del JSON de metadatos (clave de caché).</summary>
+    private static ulong HuellaMetadataSmb(string json)
+    {
+        ulong h = 14695981039346656037ul;
+        foreach (char c in json)
+        {
+            h ^= (byte)c;
+            h *= 1099511628211ul;
+            h ^= (ulong)(c >> 8);
+            h *= 1099511628211ul;
+        }
+        h ^= (ulong)json.Length;
+        h *= 1099511628211ul;
+        return h;
     }
 
     private static float LeerFloatSmb(JsonElement obj, string nombre)
@@ -1822,12 +1861,21 @@ private static InputAxisCountDelegate? _inputAxisCount;
         {
             foreach (JsonElement s in states.EnumerateArray())
             {
+                string fullPath = LeerStringSmb(s, "fullPath");
+                string shortName = LeerStringSmb(s, "shortName");
+                string tag = LeerStringSmb(s, "tag");
                 meta.States.Add(new SmbStateMeta
                 {
                     Name = LeerStringSmb(s, "name"),
-                    FullPath = LeerStringSmb(s, "fullPath"),
-                    ShortName = LeerStringSmb(s, "shortName"),
-                    Tag = LeerStringSmb(s, "tag"),
+                    FullPath = fullPath,
+                    FullPathHash = LeerIntSmbOpt(s, "fullPathHash")
+                        ?? UnityEngine.Animator.StringToHash(fullPath),
+                    ShortName = shortName,
+                    ShortNameHash = LeerIntSmbOpt(s, "shortNameHash")
+                        ?? UnityEngine.Animator.StringToHash(shortName),
+                    Tag = tag,
+                    TagHash = LeerIntSmbOpt(s, "tagHash")
+                        ?? UnityEngine.Animator.StringToHash(tag),
                     LayerIndex = LeerIntSmb(s, "layerIndex", -1),
                     Speed = LeerFloatSmb(s, "speed"),
                     Length = LeerFloatSmb(s, "length"),
@@ -1901,7 +1949,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
         return instancia;
     }
 
-    private static void ReconstruirRegistroSmb(ulong entityId, JsonElement root, SmbMetadata meta)
+    private static void ReconstruirRegistroSmb(ulong entityId, JsonElement root, SmbMetadata meta, ulong huella)
     {
         var adjuntos = new List<SmbAdjunto>();
 
@@ -1913,7 +1961,8 @@ private static InputAxisCountDelegate? _inputAxisCount;
                 string fullPath = LeerStringSmb(st, "fullPath");
                 string name = LeerStringSmb(st, "name");
                 string ruta = string.IsNullOrEmpty(fullPath) ? name : fullPath;
-                int hash = UnityEngine.Animator.StringToHash(ruta);
+                int hash = LeerIntSmbOpt(st, "fullPathHash")
+                    ?? UnityEngine.Animator.StringToHash(ruta);
                 int layerIndex = LeerIntSmb(st, "layerIndex", -1);
 
                 if (!st.TryGetProperty("behaviours", out JsonElement behs) ||
@@ -1940,8 +1989,10 @@ private static InputAxisCountDelegate? _inputAxisCount;
         {
             foreach (JsonElement sm in sms.EnumerateArray())
             {
-                string path = LeerStringSmb(sm, "path");
-                int hash = UnityEngine.Animator.StringToHash(path);
+                string path = LeerStringSmb(sm, "fullPath");
+                if (string.IsNullOrEmpty(path)) path = LeerStringSmb(sm, "path");
+                int hash = LeerIntSmbOpt(sm, "fullPathHash")
+                    ?? UnityEngine.Animator.StringToHash(path);
                 int layerIndex = LeerIntSmb(sm, "layerIndex", -1);
 
                 if (!sm.TryGetProperty("behaviours", out JsonElement behs) ||
@@ -1967,48 +2018,36 @@ private static InputAxisCountDelegate? _inputAxisCount;
         {
             Generacion = _generacionActual,
             Controller = meta.Controller,
+            Huella = huella,
+            Meta = meta,
             Adjuntos = adjuntos,
         };
     }
 
-    private static SmbMetadata? CargarMetadataSmb(ulong entityId)
-    {
-        int rc = AnimatorStateMachineJson(entityId, out string json);
-        if (rc != 0 || string.IsNullOrWhiteSpace(json)) return null;
-        try
-        {
-            using JsonDocument doc = JsonDocument.Parse(json);
-            SmbMetadata? meta = ParsearMetadataSmb(doc.RootElement);
-            if (meta is null) return null;
-            ReconstruirRegistroSmb(entityId, doc.RootElement, meta);
-            return meta;
-        }
-        catch (JsonException ex)
-        {
-            Log(4, $"[SMB] JSON de metadatos inválido para entidad {entityId}: {ex.Message}");
-            return null;
-        }
-    }
-
     /// <summary>
     /// Devuelve los metadatos del controlador de la entidad, asegurando antes
-    /// el registro de instancias de StateMachineBehaviour.
+    /// el registro de instancias de StateMachineBehaviour. El JSON nativo
+    /// sale de la caché del motor y aquí se cachea parseado por huella de
+    /// contenido: sin cambio de huella no se reparsea ni se reconstruye el
+    /// registro; si el controlador, sus capas, clips o behaviours cambian
+    /// (aunque el nombre sea el mismo), se reconstruye con datos nuevos.
     /// </summary>
     internal static SmbMetadata? AnimatorMetadata(ulong entityId)
     {
         int rc = AnimatorStateMachineJson(entityId, out string json);
         if (rc != 0 || string.IsNullOrWhiteSpace(json)) return null;
+        ulong huella = HuellaMetadataSmb(json);
+        if (_smbRegistros.TryGetValue(entityId, out SmbRegistroEntidad vigente) &&
+            vigente.Generacion == _generacionActual &&
+            vigente.Huella == huella &&
+            vigente.Meta is not null)
+            return vigente.Meta;
         try
         {
             using JsonDocument doc = JsonDocument.Parse(json);
             SmbMetadata? meta = ParsearMetadataSmb(doc.RootElement);
             if (meta is null) return null;
-
-            bool vigente = false;
-            if (_smbRegistros.TryGetValue(entityId, out SmbRegistroEntidad reg))
-                vigente = reg.Generacion == _generacionActual && reg.Controller == meta.Controller;
-            if (!vigente)
-                ReconstruirRegistroSmb(entityId, doc.RootElement, meta);
+            ReconstruirRegistroSmb(entityId, doc.RootElement, meta, huella);
             return meta;
         }
         catch (JsonException ex)
@@ -2045,12 +2084,16 @@ private static InputAxisCountDelegate? _inputAxisCount;
 
     private static bool AsegurarRegistroDespachoSmb(ulong entityId, string controller)
     {
-        bool vigente = false;
+        // Validación por huella de contenido (AnimatorMetadata cachea
+        // por huella: sin cambio no reparsea). Así un controlador que
+        // cambió conservando el nombre no despacha sobre instancias
+        // viejas.
+        if (AnimatorMetadata(entityId) is not null) return true;
+        // Respaldo declarado: sin metadatos legibles se conserva el
+        // registro previo si es de esta generación y controlador.
         if (_smbRegistros.TryGetValue(entityId, out SmbRegistroEntidad reg))
-            vigente = reg.Generacion == _generacionActual && reg.Controller == controller;
-        if (vigente) return true;
-
-        return CargarMetadataSmb(entityId) is not null;
+            return reg.Generacion == _generacionActual && reg.Controller == controller;
+        return false;
     }
 
     /// <summary>
@@ -2130,9 +2173,12 @@ private static InputAxisCountDelegate? _inputAxisCount;
                     if (string.IsNullOrEmpty(shortName)) shortName = state;
                     string tag = LeerStringSmb(ev, "tag");
 
-                    int fullPathHash = UnityEngine.Animator.StringToHash(fullPath);
-                    int shortNameHash = UnityEngine.Animator.StringToHash(shortName);
-                    int tagHash = UnityEngine.Animator.StringToHash(tag);
+                    int fullPathHash = LeerIntSmbOpt(ev, "full_path_hash")
+                        ?? UnityEngine.Animator.StringToHash(fullPath);
+                    int shortNameHash = LeerIntSmbOpt(ev, "short_name_hash")
+                        ?? UnityEngine.Animator.StringToHash(shortName);
+                    int tagHash = LeerIntSmbOpt(ev, "tag_hash")
+                        ?? UnityEngine.Animator.StringToHash(tag);
                     float normalizedTime = LeerFloatSmb(ev, "normalized_time");
                     float length = LeerFloatSmb(ev, "length");
                     float speed = LeerFloatSmb(ev, "speed");
@@ -2163,8 +2209,16 @@ private static InputAxisCountDelegate? _inputAxisCount;
                 }
                 else
                 {
-                    string machinePath = LeerStringSmb(ev, "machine_path");
-                    int machineHash = UnityEngine.Animator.StringToHash(machinePath);
+                    // full_path del evento de máquina es la ruta
+                    // completa de la máquina (stateMachinePathHash);
+                    // machine_path queda como respaldo de eventos
+                    // antiguos.
+                    string machinePath = LeerStringSmb(ev, "full_path");
+                    if (string.IsNullOrEmpty(machinePath))
+                        machinePath = LeerStringSmb(ev, "machine_path");
+                    int machineHash = LeerIntSmbOpt(ev, "full_path_hash")
+                        ?? LeerIntSmbOpt(ev, "machine_path_hash")
+                        ?? UnityEngine.Animator.StringToHash(machinePath);
 
                     foreach (SmbAdjunto adj in reg.Adjuntos)
                     {

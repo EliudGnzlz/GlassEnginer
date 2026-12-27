@@ -33,6 +33,35 @@ pub struct StateMachineDef {
     pub behaviours: Vec<StateBehaviourDef>,
 }
 
+/// `Animator.StringToHash` de Unity: CRC32 IEEE del UTF-8, con la
+/// cadena vacía en 0. Es el mismo hash que calcula la fachada C#, de
+/// modo que editor, Rust y C# coinciden en `fullPathHash`,
+/// `shortNameHash`, `tagHash` y `stateMachinePathHash`.
+pub fn animator_string_to_hash(texto: &str) -> i32 {
+    if texto.is_empty() {
+        return 0;
+    }
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for byte in texto.bytes() {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    (!crc) as i32
+}
+
+/// Nombre corto de una ruta Unity: segmento tras el último `.`.
+pub fn ruta_nombre_corto(ruta: &str) -> &str {
+    match ruta.rfind('.') {
+        Some(pos) => &ruta[pos + 1..],
+        None => ruta,
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Tipos del controlador (serializables)
@@ -401,6 +430,19 @@ pub struct TransitionDef {
     /// Fracción normalizada 0..1 sobre la duración del clip origen; None = inmediata.
     #[serde(default)]
     pub exit_time: Option<f32>,
+    /// Ruta completa de la máquina destino cuando la transición entra
+    /// por su nodo Entry (`m_DstStateMachine` de Unity): solo entonces
+    /// se emite `OnStateMachineEnter`. Una transición directa a un
+    /// sub-estado (`m_DstState`) lo deja en `None` y no lo emite,
+    /// como en Unity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_machine: Option<String>,
+    /// Ruta completa de la máquina que se abandona por su nodo Exit
+    /// (`m_IsExit` de Unity): solo entonces se emite
+    /// `OnStateMachineExit` de esa máquina (y de las anidadas dentro
+    /// de ella que contengan al estado origen).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_machine: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -453,6 +495,7 @@ impl AnimatorController {
             .iter()
             .map(|state| {
                 let length = duration(state).unwrap_or(0.0);
+                let full_path = state.full_path_or_name();
                 let behaviours: Vec<serde_json::Value> = state
                     .behaviours
                     .iter()
@@ -465,9 +508,12 @@ impl AnimatorController {
                     .collect();
                 serde_json::json!({
                     "name": &state.name,
-                    "fullPath": state.full_path_or_name(),
+                    "fullPath": full_path,
+                    "fullPathHash": animator_string_to_hash(full_path),
                     "shortName": state.short_name(),
+                    "shortNameHash": animator_string_to_hash(state.short_name()),
                     "tag": &state.tag,
+                    "tagHash": animator_string_to_hash(&state.tag),
                     "layerIndex": state.layer_index,
                     "speed": state.speed,
                     "length": length,
@@ -491,6 +537,9 @@ impl AnimatorController {
                     .collect();
                 serde_json::json!({
                     "path": &machine.path,
+                    "fullPath": &machine.path,
+                    "fullPathHash": animator_string_to_hash(&machine.path),
+                    "shortName": ruta_nombre_corto(&machine.path),
                     "layerIndex": machine.layer_index,
                     "behaviours": behaviours,
                 })
@@ -498,11 +547,68 @@ impl AnimatorController {
             .collect();
         serde_json::json!({
             "controller": controller_name,
+            "fingerprint": format!("{:016x}", self.metadata_fingerprint(controller_name, duration)),
             "layers": layers,
             "states": states,
             "stateMachines": state_machines,
         })
         .to_string()
+    }
+
+    /// Huella del contenido que alimenta los metadatos: nombre del
+    /// controlador, capas, estados (ruta, tag, capa, velocidad, clip
+    /// y duración resuelta, behaviours con sus campos) y máquinas
+    /// (ruta, capa, behaviours). Cambiar controlador, clips (su
+    /// duración), capas o behaviours cambia la huella; es la clave
+    /// de invalidación de `AnimatorMetadataCache` y viaja en el JSON
+    /// para que C# invalide su registro con la misma señal.
+    pub fn metadata_fingerprint(
+        &self,
+        controller_name: &str,
+        duration: &dyn Fn(&StateDef) -> Option<f32>,
+    ) -> u64 {
+        fn mezcla(h: &mut u64, bytes: &[u8]) {
+            for b in bytes {
+                *h ^= u64::from(*b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            *h ^= 0xff;
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        fn behaviours(h: &mut u64, lista: &[StateBehaviourDef]) {
+            mezcla(h, lista.len().to_le_bytes().as_slice());
+            for b in lista {
+                mezcla(h, b.class.as_bytes());
+                for (k, v) in &b.fields {
+                    mezcla(h, k.as_bytes());
+                    mezcla(h, v.to_string().as_bytes());
+                }
+            }
+        }
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        mezcla(&mut h, controller_name.as_bytes());
+        mezcla(&mut h, self.default_state.as_bytes());
+        for layer in &self.layers {
+            mezcla(&mut h, layer.name.as_bytes());
+            mezcla(&mut h, layer.index.to_le_bytes().as_slice());
+        }
+        for state in &self.states {
+            mezcla(&mut h, state.name.as_bytes());
+            mezcla(&mut h, state.full_path_or_name().as_bytes());
+            mezcla(&mut h, state.tag.as_bytes());
+            mezcla(&mut h, state.layer_index.to_le_bytes().as_slice());
+            mezcla(&mut h, state.speed.to_bits().to_le_bytes().as_slice());
+            mezcla(&mut h, state.clip.as_bytes());
+            let length = duration(state).unwrap_or(0.0);
+            mezcla(&mut h, length.to_bits().to_le_bytes().as_slice());
+            behaviours(&mut h, &state.behaviours);
+        }
+        for machine in &self.state_machines {
+            mezcla(&mut h, machine.path.as_bytes());
+            mezcla(&mut h, machine.layer_index.to_le_bytes().as_slice());
+            behaviours(&mut h, &machine.behaviours);
+        }
+        h
     }
 
 
@@ -518,6 +624,46 @@ impl AnimatorController {
             .map_err(|e| format!("No se pudo leer '{}': {}", path.display(), e))?;
         serde_json::from_str(&text)
             .map_err(|e| format!("JSON inválido en '{}': {}", path.display(), e))
+    }
+}
+
+/// Caché de metadatos del Animator de UN controlador: guarda el JSON
+/// ya construido y lo sirve mientras la huella del contenido no
+/// cambie. La huella cubre controlador, capas, estados, clips (por
+/// su duración resuelta) y behaviours, así que cambiar cualquiera de
+/// ellos invalida sin servir datos viejos. Contadores medibles para
+/// sonda: aciertos y fallos (reconstrucciones).
+#[derive(Debug, Default)]
+pub struct AnimatorMetadataCache {
+    huella: Option<u64>,
+    json: String,
+    pub aciertos: u64,
+    pub reconstrucciones: u64,
+}
+
+impl AnimatorMetadataCache {
+    /// JSON de metadatos vigente; `true` si salió de la caché.
+    pub fn get_or_build(
+        &mut self,
+        controller: &AnimatorController,
+        controller_name: &str,
+        duration: &dyn Fn(&StateDef) -> Option<f32>,
+    ) -> (String, bool) {
+        let huella = controller.metadata_fingerprint(controller_name, duration);
+        if self.huella == Some(huella) {
+            self.aciertos += 1;
+            return (self.json.clone(), true);
+        }
+        self.json = controller.state_machine_metadata_json(controller_name, duration);
+        self.huella = Some(huella);
+        self.reconstrucciones += 1;
+        (self.json.clone(), false)
+    }
+
+    /// Invalida a mano (p. ej. al recargar el proyecto).
+    pub fn invalidate(&mut self) {
+        self.huella = None;
+        self.json.clear();
     }
 }
 
@@ -593,15 +739,58 @@ pub enum StateCallbackKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StateCallbackEvent {
     pub kind: StateCallbackKind,
+    /// Estado que disparó el callback (en máquina, el estado cuya
+    /// entrada/salida cruzó el Entry/Exit).
     pub state: String,
+    /// Ruta completa del sujeto del callback: del estado en
+    /// Enter/Update/Exit y de la MÁQUINA en MachineEnter/MachineExit
+    /// (es la que hashea `stateMachinePathHash` de Unity).
     pub full_path: String,
+    /// `Animator.StringToHash(full_path)`, calculado en el motor.
+    #[serde(default)]
+    pub full_path_hash: i32,
     pub short_name: String,
+    #[serde(default)]
+    pub short_name_hash: i32,
     pub tag: String,
+    #[serde(default)]
+    pub tag_hash: i32,
     pub layer_index: usize,
     pub normalized_time: f32,
     pub length: f32,
     pub speed: f32,
+    /// Ruta completa de la máquina en MachineEnter/MachineExit;
+    /// vacía en callbacks de estado.
     pub machine_path: String,
+    #[serde(default)]
+    pub machine_path_hash: i32,
+}
+
+/// Cómo se entra en un estado a efectos de `OnStateMachineEnter`:
+/// Unity solo lo emite al pasar por el nodo Entry de la máquina.
+#[derive(Debug, Clone, PartialEq)]
+enum EntradaMaquina {
+    /// Alta inicial / estado prefijado al habilitarse el Animator:
+    /// se entra por el Entry de cada máquina que contiene al estado.
+    Completa,
+    /// Transición directa a un sub-estado o Play/CrossFade: sin
+    /// MachineEnter nuevo.
+    Directa,
+    /// Transición al nodo de esta máquina (`via_machine`): se entra
+    /// por su Entry y el de sus ancestros.
+    Via(String),
+}
+
+/// Cómo se sale de un estado a efectos de `OnStateMachineExit`:
+/// Unity solo lo emite al pasar por el nodo Exit de la máquina.
+#[derive(Debug, Clone, PartialEq)]
+enum SalidaMaquina {
+    /// Cambio de controlador en caliente: se abandona todo.
+    Completa,
+    /// Transición directa o Play/CrossFade: sin MachineExit.
+    Directa,
+    /// Transición IsExit de esta máquina (`exit_machine`).
+    ViaExit(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -638,26 +827,34 @@ where
                 kind,
                 state: nombre_estado.to_string(),
                 full_path: state.full_path_or_name().to_string(),
+                full_path_hash: animator_string_to_hash(state.full_path_or_name()),
                 short_name: state.short_name().to_string(),
+                short_name_hash: animator_string_to_hash(state.short_name()),
                 tag: state.tag.clone(),
+                tag_hash: animator_string_to_hash(&state.tag),
                 layer_index: state.layer_index,
                 normalized_time,
                 length,
                 speed: state.speed,
                 machine_path: machine_path.to_string(),
+                machine_path_hash: animator_string_to_hash(machine_path),
             }
         }
         None => StateCallbackEvent {
             kind,
             state: nombre_estado.to_string(),
             full_path: nombre_estado.to_string(),
-            short_name: nombre_estado.to_string(),
+            full_path_hash: animator_string_to_hash(nombre_estado),
+            short_name: ruta_nombre_corto(nombre_estado).to_string(),
+            short_name_hash: animator_string_to_hash(ruta_nombre_corto(nombre_estado)),
             tag: String::new(),
+            tag_hash: 0,
             layer_index: 0,
             normalized_time: 0.0,
             length: 0.0,
             speed: 1.0,
             machine_path: machine_path.to_string(),
+            machine_path_hash: animator_string_to_hash(machine_path),
         },
     }
 }
@@ -779,6 +976,10 @@ impl AnimatorData {
         false
     }
 
+    /// Registra la contención en las máquinas del estado y emite
+    /// `MachineEnter` solo de las que la ruta cruza por su Entry
+    /// (Unity: una transición directa a un sub-estado no lo emite).
+    /// `full_path` del evento es la ruta de la MÁQUINA.
     fn smb_emitir_machine_enter<F>(
         &mut self,
         controller: &AnimatorController,
@@ -786,17 +987,13 @@ impl AnimatorData {
         tiempo: f32,
         clip_duration: &F,
         callbacks: &mut Vec<StateCallbackEvent>,
+        entrada: &EntradaMaquina,
     ) where
         F: Fn(&str) -> Option<f32>,
     {
         let mut candidatas: Vec<(usize, usize, String)> = Vec::new();
         for maquina in &controller.state_machines {
-            if Self::smb_maquina_contiene_estado(maquina, estado, controller)
-                && !self
-                    .smb_machines
-                    .iter()
-                    .any(|path| path == &maquina.path)
-            {
+            if Self::smb_maquina_contiene_estado(maquina, estado, controller) {
                 candidatas.push((
                     maquina.path.matches('.').count(),
                     maquina.layer_index,
@@ -806,10 +1003,21 @@ impl AnimatorData {
         }
         candidatas.sort_by_key(|(profundidad, _, _)| *profundidad);
         for (_, layer_index, path) in candidatas {
-            if self.smb_machines.iter().any(|p| p == &path) {
+            if !self.smb_machines.iter().any(|p| p == &path) {
+                self.smb_machines.push(path.clone());
+            }
+            let por_entry = match entrada {
+                EntradaMaquina::Completa => true,
+                EntradaMaquina::Directa => false,
+                // Entry de la máquina destino y de sus ancestros.
+                EntradaMaquina::Via(via) => {
+                    via == &path || via.starts_with(&format!("{path}."))
+                }
+            };
+            if !por_entry || self.smb_machines_announced.iter().any(|p| p == &path) {
                 continue;
             }
-            self.smb_machines.push(path.clone());
+            self.smb_machines_announced.push(path.clone());
             let mut evento = smb_crear_callback_estado(
                 controller,
                 estado,
@@ -820,6 +1028,12 @@ impl AnimatorData {
                 &self.params,
             );
             evento.layer_index = layer_index;
+            evento.full_path = path.clone();
+            evento.full_path_hash = animator_string_to_hash(&path);
+            evento.short_name = ruta_nombre_corto(&path).to_string();
+            evento.short_name_hash = animator_string_to_hash(ruta_nombre_corto(&path));
+            evento.tag = String::new();
+            evento.tag_hash = 0;
             callbacks.push(evento);
         }
     }
@@ -831,10 +1045,18 @@ impl AnimatorData {
         tiempo: f32,
         clip_duration: &F,
         callbacks: &mut Vec<StateCallbackEvent>,
+        entrada: &EntradaMaquina,
     ) where
         F: Fn(&str) -> Option<f32>,
     {
-        self.smb_emitir_machine_enter(controller, estado, tiempo, clip_duration, callbacks);
+        self.smb_emitir_machine_enter(
+            controller,
+            estado,
+            tiempo,
+            clip_duration,
+            callbacks,
+            entrada,
+        );
         callbacks.push(smb_crear_callback_estado(
             controller,
             estado,
@@ -847,6 +1069,10 @@ impl AnimatorData {
         self.smb_entered = Some(estado.to_string());
     }
 
+    /// Retira de la contención las máquinas que ya no contienen a
+    /// ningún estado activo y emite `MachineExit` solo de las que la
+    /// ruta abandona por su Exit (Unity: salir con una transición
+    /// directa no lo emite). `full_path` es la ruta de la MÁQUINA.
     fn smb_emitir_machine_exit<F>(
         &mut self,
         controller: &AnimatorController,
@@ -854,7 +1080,7 @@ impl AnimatorData {
         tiempo: f32,
         clip_duration: &F,
         callbacks: &mut Vec<StateCallbackEvent>,
-        forzar_todas: bool,
+        salida: &SalidaMaquina,
         destino: Option<&str>,
     ) where
         F: Fn(&str) -> Option<f32>,
@@ -866,7 +1092,7 @@ impl AnimatorData {
                 .iter()
                 .find(|maquina| maquina.path.as_str() == path_registrado.as_str())
             {
-                if forzar_todas
+                if matches!(salida, SalidaMaquina::Completa)
                     || (Self::smb_maquina_contiene_estado(maquina, estado, controller)
                         && !self.smb_maquina_contiene_activo(maquina, controller, destino))
                 {
@@ -876,7 +1102,7 @@ impl AnimatorData {
                         maquina.path.clone(),
                     ));
                 }
-            } else if forzar_todas {
+            } else if matches!(salida, SalidaMaquina::Completa) {
                 candidatas.push((path_registrado.matches('.').count(), 0, path_registrado));
             }
         }
@@ -884,6 +1110,24 @@ impl AnimatorData {
         for (_, layer_index, path) in candidatas {
             if let Some(pos) = self.smb_machines.iter().position(|p| p == &path) {
                 self.smb_machines.remove(pos);
+            }
+            let anunciada = self
+                .smb_machines_announced
+                .iter()
+                .position(|p| p == &path)
+                .map(|pos| self.smb_machines_announced.remove(pos))
+                .is_some();
+            let por_exit = match salida {
+                SalidaMaquina::Completa => true,
+                SalidaMaquina::Directa => false,
+                // Exit de la máquina declarada y de las anidadas
+                // dentro de ella que se abandonan con ella.
+                SalidaMaquina::ViaExit(exit) => {
+                    exit == &path || path.starts_with(&format!("{exit}."))
+                }
+            };
+            if !por_exit || !anunciada {
+                continue;
             }
             let mut evento = smb_crear_callback_estado(
                 controller,
@@ -895,6 +1139,12 @@ impl AnimatorData {
                 &self.params,
             );
             evento.layer_index = layer_index;
+            evento.full_path = path.clone();
+            evento.full_path_hash = animator_string_to_hash(&path);
+            evento.short_name = ruta_nombre_corto(&path).to_string();
+            evento.short_name_hash = animator_string_to_hash(ruta_nombre_corto(&path));
+            evento.tag = String::new();
+            evento.tag_hash = 0;
             callbacks.push(evento);
         }
     }
@@ -906,7 +1156,7 @@ impl AnimatorData {
         tiempo: f32,
         clip_duration: &F,
         callbacks: &mut Vec<StateCallbackEvent>,
-        forzar_todas_maquinas: bool,
+        salida: &SalidaMaquina,
         destino: Option<&str>,
     ) where
         F: Fn(&str) -> Option<f32>,
@@ -925,6 +1175,7 @@ impl AnimatorData {
         }
         if self.smb_exiting.as_deref() == Some(estado) {
             self.smb_exiting = None;
+            self.smb_exit_machine = None;
         }
         self.smb_emitir_machine_exit(
             controller,
@@ -932,7 +1183,7 @@ impl AnimatorData {
             tiempo,
             clip_duration,
             callbacks,
-            forzar_todas_maquinas,
+            salida,
             destino,
         );
     }
@@ -964,7 +1215,7 @@ impl AnimatorData {
                 tiempo_previo,
                 &clip_duration,
                 &mut callbacks,
-                true,
+                &SalidaMaquina::Completa,
                 None,
             );
         }
@@ -988,7 +1239,7 @@ impl AnimatorData {
                     tiempo_saliente,
                     &clip_duration,
                     &mut callbacks,
-                    true,
+                    &SalidaMaquina::Completa,
                     None,
                 );
                 self.fade_from_state = None;
@@ -1012,6 +1263,7 @@ impl AnimatorData {
                 tiempo_prefijado,
                 &clip_duration,
                 &mut callbacks,
+                &EntradaMaquina::Completa,
             );
         }
         // Alta inicial (o cambio de controlador que obliga a reasignar):
@@ -1024,6 +1276,7 @@ impl AnimatorData {
                 0.0,
                 &clip_duration,
                 &mut callbacks,
+                &EntradaMaquina::Completa,
             );
         }
         {
@@ -1247,13 +1500,17 @@ impl AnimatorData {
                         || self.smb_entered.as_deref() == Some(from.as_str())
                     {
                         let tiempo_saliente = self.fade_from_time;
+                        let salida = match self.smb_exit_machine.clone() {
+                            Some(exit) => SalidaMaquina::ViaExit(exit),
+                            None => SalidaMaquina::Directa,
+                        };
                         self.smb_emitir_salida_estado(
                             controller,
                             &from,
                             tiempo_saliente,
                             &clip_duration,
                             &mut callbacks,
-                            false,
+                            &salida,
                             None,
                         );
                     }
@@ -1282,16 +1539,21 @@ impl AnimatorData {
                 // completa en el acto y el nuevo arranca desde el
                 // estado destino (el salto de pose queda acotado al
                 // peso que le quedaba al origen saliente).
-                let mut fired: Option<(String, f32)> = None;
+                let mut fired: Option<(String, f32, EntradaMaquina, SalidaMaquina)> = None;
                 if let Some((name, fade)) = self.pending_play.take() {
                     if controller.state(&name).is_some() && name != self.current_state {
-                        fired = Some((name, fade.max(0.0)));
+                        fired = Some((
+                            name,
+                            fade.max(0.0),
+                            EntradaMaquina::Directa,
+                            SalidaMaquina::Directa,
+                        ));
                     }
                 }
                 if fired.is_none() {
                     fired = self.eval_transitions(controller, &clip_duration, tiempo_ciclo);
                 }
-                if let Some((to, fade)) = fired {
+                if let Some((to, fade, entrada, salida)) = fired {
                     let from_viejo = self.fade_from_state.clone().unwrap_or_default();
                     let actual_viejo = self.current_state.clone();
                     let tiempo_saliente_viejo = self.fade_from_time;
@@ -1303,17 +1565,21 @@ impl AnimatorData {
                             tiempo_actual_viejo,
                             &clip_duration,
                             &mut callbacks,
-                            false,
+                            &salida,
                             Some(&to),
                         );
                         if !from_viejo.is_empty() {
+                            let salida_vieja = match self.smb_exit_machine.clone() {
+                                Some(exit) => SalidaMaquina::ViaExit(exit),
+                                None => SalidaMaquina::Directa,
+                            };
                             self.smb_emitir_salida_estado(
                                 controller,
                                 &from_viejo,
                                 tiempo_saliente_viejo,
                                 &clip_duration,
                                 &mut callbacks,
-                                false,
+                                &salida_vieja,
                                 Some(&to),
                             );
                         }
@@ -1328,17 +1594,25 @@ impl AnimatorData {
                             &self.params,
                         ));
                         if !from_viejo.is_empty() {
+                            let salida_vieja = match self.smb_exit_machine.clone() {
+                                Some(exit) => SalidaMaquina::ViaExit(exit),
+                                None => SalidaMaquina::Directa,
+                            };
                             self.smb_emitir_salida_estado(
                                 controller,
                                 &from_viejo,
                                 tiempo_saliente_viejo,
                                 &clip_duration,
                                 &mut callbacks,
-                                false,
+                                &salida_vieja,
                                 Some(&to),
                             );
                         }
                         self.smb_exiting = Some(actual_viejo.clone());
+                        self.smb_exit_machine = match &salida {
+                            SalidaMaquina::ViaExit(exit) => Some(exit.clone()),
+                            _ => None,
+                        };
                     }
                     self.fade_from_state = None;
                     self.fade_from_time = 0.0;
@@ -1352,6 +1626,7 @@ impl AnimatorData {
                         0.0,
                         &clip_duration,
                         &mut callbacks,
+                        &entrada,
                     );
                 } else {
                     if let Some(from) = self.fade_from_state.clone() {
@@ -1381,16 +1656,21 @@ impl AnimatorData {
             }
         } else {
             // 2b) Sin fundido: petición pendiente (Play/CrossFade) o transiciones.
-            let mut fired: Option<(String, f32)> = None;
+            let mut fired: Option<(String, f32, EntradaMaquina, SalidaMaquina)> = None;
             if let Some((name, fade)) = self.pending_play.take() {
                 if controller.state(&name).is_some() && name != self.current_state {
-                    fired = Some((name, fade.max(0.0)));
+                    fired = Some((
+                        name,
+                        fade.max(0.0),
+                        EntradaMaquina::Directa,
+                        SalidaMaquina::Directa,
+                    ));
                 }
             }
             if fired.is_none() {
                 fired = self.eval_transitions(controller, &clip_duration, tiempo_ciclo);
             }
-            if let Some((to, fade)) = fired {
+            if let Some((to, fade, entrada, salida)) = fired {
                 let actual_previo = self.current_state.clone();
                 let tiempo_previo = self.state_time;
                 if fade <= 0.0 {
@@ -1400,7 +1680,7 @@ impl AnimatorData {
                         tiempo_previo,
                         &clip_duration,
                         &mut callbacks,
-                        false,
+                        &salida,
                         Some(&to),
                     );
                 } else {
@@ -1416,6 +1696,10 @@ impl AnimatorData {
                         ));
                     }
                     self.smb_exiting = Some(actual_previo.clone());
+                    self.smb_exit_machine = match &salida {
+                        SalidaMaquina::ViaExit(exit) => Some(exit.clone()),
+                        _ => None,
+                    };
                 }
                 self.start_fade(to.clone(), fade);
                 self.smb_emitir_entrada_estado(
@@ -1424,6 +1708,7 @@ impl AnimatorData {
                     0.0,
                     &clip_duration,
                     &mut callbacks,
+                    &entrada,
                 );
             } else if !asignacion_inicial {
                 if controller.state(&self.current_state).is_some() {
@@ -1529,13 +1814,19 @@ impl AnimatorData {
         controller: &AnimatorController,
         clip_duration: &F,
         tiempo_ciclo: f32,
-    ) -> Option<(String, f32)>
+    ) -> Option<(String, f32, EntradaMaquina, SalidaMaquina)>
     where
         F: Fn(&str) -> Option<f32>,
     {
         let current = self.current_state.clone();
         let state_time = self.state_time;
-        let mut chosen: Option<(String, f32, Vec<String>)> = None;
+        let mut chosen: Option<(
+            String,
+            f32,
+            Vec<String>,
+            EntradaMaquina,
+            SalidaMaquina,
+        )> = None;
 
         for tr in &controller.transitions {
             // Solo transiciones desde el estado actual o AnyState.
@@ -1610,17 +1901,25 @@ impl AnimatorData {
                     }
                 }
             }
-            chosen = Some((tr.to.clone(), tr.fade, triggers));
+            let entrada = match &tr.via_machine {
+                Some(via) => EntradaMaquina::Via(via.clone()),
+                None => EntradaMaquina::Directa,
+            };
+            let salida = match &tr.exit_machine {
+                Some(exit) => SalidaMaquina::ViaExit(exit.clone()),
+                None => SalidaMaquina::Directa,
+            };
+            chosen = Some((tr.to.clone(), tr.fade, triggers, entrada, salida));
             break;
         }
 
-        if let Some((to, fade, triggers)) = chosen {
+        if let Some((to, fade, triggers, entrada, salida)) = chosen {
             for t in triggers {
                 if let Some(v) = self.params.get_mut(&t) {
                     *v = 0.0; // trigger consumido
                 }
             }
-            Some((to, fade))
+            Some((to, fade, entrada, salida))
         } else {
             None
         }
@@ -1651,6 +1950,8 @@ mod fsm_tests {
             conditions,
             fade,
             exit_time,
+            via_machine: None,
+            exit_machine: None,
         }
     }
 
@@ -2209,22 +2510,195 @@ mod tests_eventos {
         );
         assert_eq!(out.state_callbacks[0].machine_path, "SM");
         assert_eq!(out.state_callbacks[1].machine_path, "SM.Sub");
+        // full_path del callback de máquina = ruta de la máquina
+        // (la que hashea stateMachinePathHash), no la del estado.
+        assert_eq!(out.state_callbacks[0].full_path, "SM");
+        assert_eq!(out.state_callbacks[1].full_path, "SM.Sub");
+        assert_eq!(out.state_callbacks[1].full_path_hash, 1146651169);
+        assert_eq!(out.state_callbacks[1].machine_path_hash, 1146651169);
+        assert_eq!(out.state_callbacks[1].short_name, "Sub");
+        assert_eq!(out.state_callbacks[2].full_path, "SM.Sub.Idle");
 
+        // Play directo a un estado de fuera: Unity no pasa por el
+        // Exit de la sub-máquina, sin MachineExit.
         a.pending_play = Some(("otro".to_string(), 0.0));
         let out = a.advance(0.1, &c, dur);
         let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
         assert_eq!(
             kinds,
+            vec![StateCallbackKind::Exit, StateCallbackKind::Enter]
+        );
+        assert_eq!(out.state_callbacks[0].state, "idle");
+        assert_eq!(out.state_callbacks[1].state, "otro");
+    }
+
+    #[test]
+    fn smb_entry_exit_solo_por_nodos_de_maquina() {
+        // Unity: OnStateMachineEnter/Exit solo al pasar por el
+        // Entry/Exit de la sub-máquina; la transición directa a un
+        // sub-estado no los emite (ni su salida posterior por Exit,
+        // sin Enter anunciado que cerrar).
+        let mut fuera = estado("fuera", "walk", true);
+        fuera.full_path = "SM.Fuera".to_string();
+        let mut dentro = estado("idle", "idle", true);
+        dentro.full_path = "SM.Sub.Idle".to_string();
+        let transicion = |from: &str, to: &str, param: &str| TransitionDef {
+            from: from.to_string(),
+            to: to.to_string(),
+            conditions: vec![Condition {
+                param: param.to_string(),
+                op: ConditionOp::Eq,
+                value: 1.0,
+            }],
+            fade: 0.0,
+            exit_time: None,
+            via_machine: None,
+            exit_machine: None,
+        };
+        let mut via = transicion("fuera", "idle", "go");
+        via.via_machine = Some("SM.Sub".to_string());
+        let directa = transicion("fuera", "idle", "direct");
+        let mut salida = transicion("idle", "fuera", "out");
+        salida.exit_machine = Some("SM.Sub".to_string());
+        let c = AnimatorController {
+            parameters: vec![
+                ParamDef { name: "go".to_string(), kind: ParamKind::Bool, default: 0.0 },
+                ParamDef { name: "direct".to_string(), kind: ParamKind::Bool, default: 0.0 },
+                ParamDef { name: "out".to_string(), kind: ParamKind::Bool, default: 0.0 },
+            ],
+            states: vec![fuera, dentro],
+            transitions: vec![via, directa, salida],
+            default_state: "fuera".to_string(),
+            layers: Vec::new(),
+            state_machines: vec![
+                StateMachineDef { path: "SM".to_string(), layer_index: 0, behaviours: Vec::new() },
+                StateMachineDef { path: "SM.Sub".to_string(), layer_index: 0, behaviours: Vec::new() },
+            ],
+        };
+        let kinds = |out: &AdvanceOutput| {
+            out.state_callbacks.iter().map(|e| e.kind).collect::<Vec<_>>()
+        };
+        let mut a = AnimatorData::default();
+        let out = a.advance(0.0, &c, dur);
+        assert_eq!(
+            kinds(&out),
+            vec![StateCallbackKind::MachineEnter, StateCallbackKind::Enter]
+        );
+        assert_eq!(out.state_callbacks[0].full_path, "SM");
+
+        // Entrada por Entry de SM.Sub.
+        a.params.insert("go".to_string(), 1.0);
+        let out = a.advance(0.1, &c, dur);
+        assert_eq!(
+            kinds(&out),
             vec![
                 StateCallbackKind::Exit,
-                StateCallbackKind::MachineExit,
+                StateCallbackKind::MachineEnter,
+                StateCallbackKind::Enter
+            ]
+        );
+        assert_eq!(out.state_callbacks[1].full_path, "SM.Sub");
+        assert_eq!(out.state_callbacks[1].full_path_hash, 1146651169);
+        assert_eq!(out.state_callbacks[2].full_path, "SM.Sub.Idle");
+
+        // Salida por Exit de SM.Sub (SM sigue anunciada).
+        a.params.insert("go".to_string(), 0.0);
+        a.params.insert("out".to_string(), 1.0);
+        let out = a.advance(0.1, &c, dur);
+        assert_eq!(
+            kinds(&out),
+            vec![
+                StateCallbackKind::Exit,
                 StateCallbackKind::MachineExit,
                 StateCallbackKind::Enter
             ]
         );
-        assert_eq!(out.state_callbacks[1].machine_path, "SM.Sub");
-        assert_eq!(out.state_callbacks[2].machine_path, "SM");
-        assert_eq!(out.state_callbacks[1].state, "idle");
+        assert_eq!(out.state_callbacks[1].full_path, "SM.Sub");
+        assert_eq!(out.state_callbacks[1].full_path_hash, 1146651169);
+
+        // Transición directa al sub-estado: sin MachineEnter.
+        a.params.insert("out".to_string(), 0.0);
+        a.params.insert("direct".to_string(), 1.0);
+        let out = a.advance(0.1, &c, dur);
+        assert_eq!(
+            kinds(&out),
+            vec![StateCallbackKind::Exit, StateCallbackKind::Enter]
+        );
+
+        // Salida por Exit sin Enter anunciado: sin MachineExit.
+        a.params.insert("direct".to_string(), 0.0);
+        a.params.insert("out".to_string(), 1.0);
+        let out = a.advance(0.1, &c, dur);
+        assert_eq!(
+            kinds(&out),
+            vec![StateCallbackKind::Exit, StateCallbackKind::Enter]
+        );
+    }
+
+    #[test]
+    fn string_to_hash_como_unity() {
+        // CRC32 IEEE, valores medidos fuera del motor.
+        assert_eq!(animator_string_to_hash(""), 0);
+        assert_eq!(animator_string_to_hash("Idle"), 2081823275);
+        assert_eq!(animator_string_to_hash("Base Layer"), 756556552);
+        assert_eq!(animator_string_to_hash("Base Layer.Sub"), -958656955);
+    }
+
+    #[test]
+    fn cache_metadatos_invalida_al_cambiar_contenido() {
+        let mut c = smb_ctrl_maquinas();
+        c.layers = vec![LayerDef { name: "SM".to_string(), index: 0 }];
+        let mut cache = AnimatorMetadataCache::default();
+        let (json1, hit) = cache.get_or_build(&c, "ctrl", &|st| dur(&st.clip));
+        assert!(!hit);
+        let v: serde_json::Value = serde_json::from_str(&json1).unwrap();
+        assert_eq!(v["states"][0]["fullPath"], "SM.Sub.Idle");
+        assert_eq!(
+            v["states"][0]["fullPathHash"],
+            animator_string_to_hash("SM.Sub.Idle")
+        );
+        assert_eq!(v["stateMachines"][1]["fullPath"], "SM.Sub");
+        assert_eq!(v["stateMachines"][1]["fullPathHash"], 1146651169);
+        assert!(v["fingerprint"].as_str().is_some_and(|f| f.len() == 16));
+
+        // Segunda llamada idéntica: acierto, mismo JSON.
+        let (json2, hit) = cache.get_or_build(&c, "ctrl", &|st| dur(&st.clip));
+        assert!(hit);
+        assert_eq!(json1, json2);
+        assert_eq!(cache.aciertos, 1);
+        assert_eq!(cache.reconstrucciones, 1);
+
+        // Cambia la duración del clip: invalida.
+        let (json3, hit) = cache.get_or_build(&c, "ctrl", &|_| Some(9.0));
+        assert!(!hit);
+        assert_ne!(json1, json3);
+
+        // Cambia la capa: invalida y sirve el dato nuevo.
+        c.layers[0].name = "OtraCapa".to_string();
+        let (json4, hit) = cache.get_or_build(&c, "ctrl", &|_| Some(9.0));
+        assert!(!hit);
+        assert!(json4.contains("OtraCapa"), "{json4}");
+
+        // Cambia un campo de behaviour: invalida.
+        c.states[0].behaviours.push(StateBehaviourDef {
+            class: "X".to_string(),
+            fields: [("marca".to_string(), serde_json::json!(1))]
+                .into_iter()
+                .collect(),
+        });
+        let (_, hit) = cache.get_or_build(&c, "ctrl", &|_| Some(9.0));
+        assert!(!hit);
+        c.states[0].behaviours[0]
+            .fields
+            .insert("marca".to_string(), serde_json::json!(2));
+        let (json5, hit) = cache.get_or_build(&c, "ctrl", &|_| Some(9.0));
+        assert!(!hit);
+        assert!(json5.contains("\"marca\":2"), "{json5}");
+
+        // Cambia el nombre de controlador: invalida.
+        let (_, hit) = cache.get_or_build(&c, "otro_ctrl", &|_| Some(9.0));
+        assert!(!hit);
+        assert_eq!(cache.reconstrucciones, 6);
     }
 
     #[test]
@@ -2297,7 +2771,10 @@ mod tests_eventos {
         assert_eq!(cb.tag, "etiqueta");
         assert_eq!(cb.layer_index, 2);
         assert_eq!(cb.full_path, "L2.Capa.Idle");
+        assert_eq!(cb.full_path_hash, -1743570239);
         assert_eq!(cb.short_name, "Idle");
+        assert_eq!(cb.short_name_hash, 2081823275);
+        assert_eq!(cb.tag_hash, animator_string_to_hash("etiqueta"));
         assert!((cb.length - 2.0).abs() < 1e-6);
         assert!((cb.normalized_time - 0.1).abs() < 1e-6);
         assert!((cb.speed - 2.0).abs() < 1e-6);
@@ -2689,6 +3166,8 @@ mod tests_estados {
                     }],
                     fade: 0.25,
                     exit_time: None,
+                    via_machine: None,
+                    exit_machine: None,
                 },
                 TransitionDef {
                     from: "Walk".to_string(),
@@ -2700,6 +3179,8 @@ mod tests_estados {
                     }],
                     fade: 0.25,
                     exit_time: None,
+                    via_machine: None,
+                    exit_machine: None,
                 },
                 TransitionDef {
                     from: "*".to_string(),
@@ -2711,6 +3192,8 @@ mod tests_estados {
                     }],
                     fade: 0.1,
                     exit_time: None,
+                    via_machine: None,
+                    exit_machine: None,
                 },
             ],
             default_state: "Idle".to_string(),

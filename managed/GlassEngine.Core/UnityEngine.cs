@@ -6280,9 +6280,9 @@ private int _layer;
                     var estado = meta.States[i];
                     if (estado.Name == nombre)
                         return new AnimatorStateInfo(
-                            StringToHash(estado.FullPath),
-                            StringToHash(estado.ShortName),
-                            StringToHash(estado.Tag),
+                            estado.FullPathHash,
+                            estado.ShortNameHash,
+                            estado.TagHash,
                             normalizedTime,
                             estado.Length,
                             estado.Speed);

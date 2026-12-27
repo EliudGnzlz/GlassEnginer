@@ -118,6 +118,14 @@ struct EngineSceneBridge {
     animator_controllers: Arc<
         Mutex<std::collections::HashMap<String, Option<Arc<glass_core::animator::AnimatorController>>>>,
     >,
+    /// Caché de metadatos del Animator por nombre de controlador: el
+    /// JSON se reconstruye solo cuando cambia la huella del contenido
+    /// (controlador, capas, estados, clips/duraciones, behaviours).
+    animator_metadata: Arc<
+        Mutex<
+            std::collections::HashMap<String, glass_core::animator::AnimatorMetadataCache>,
+        >,
+    >,
     /// Índice guid → ruta original del asset, leído de
     /// `assets/.glass/guids.json` (paquete 2, ScriptableObject). `None` =
     /// aún no cargado; `Some` vacío = sin registro en el proyecto.
@@ -1922,9 +1930,12 @@ impl SceneBridge for EngineSceneBridge {
             )
         };
         let ctrl = self.controlador_animator(&controller)?;
-        Some(ctrl.state_machine_metadata_json(&controller, &|st| {
+        let mut caches = self.animator_metadata.lock().ok()?;
+        let cache = caches.entry(controller.clone()).or_default();
+        let (json, _de_cache) = cache.get_or_build(&ctrl, &controller, &|st| {
             self.duracion_estado(&ctrl, &st.name, &params, &model)
-        }))
+        });
+        Some(json)
     }
 
     /// `Animator.GetCurrentState` de C#: con controlador, el estado actual
@@ -19614,6 +19625,7 @@ impl ApplicationHandler for GlassEngineApp {
             pending_script_spawns: self.pending_script_spawns.clone(),
             physmat_lib: self.physmat_lib.clone(),
             animator_controllers: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            animator_metadata: Arc::new(Mutex::new(std::collections::HashMap::new())),
             so_registry: Arc::new(Mutex::new(None)),
             so_json_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }));
@@ -22351,6 +22363,7 @@ mod spawn_bridge_tests {
                 std::path::PathBuf::from("."),
             ))),
             animator_controllers: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            animator_metadata: Arc::new(Mutex::new(std::collections::HashMap::new())),
             so_registry: Arc::new(Mutex::new(None)),
             so_json_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
@@ -24194,6 +24207,7 @@ mod tests_animator_read {
                 std::path::PathBuf::from("."),
             ))),
             animator_controllers: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            animator_metadata: Arc::new(Mutex::new(std::collections::HashMap::new())),
             so_registry: Arc::new(Mutex::new(None)),
             so_json_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
         };

@@ -657,6 +657,7 @@ impl<'a> Conversor<'a> {
         reco.maquinas.push(MaquinaInfo {
             layer_idx,
             machine_id,
+            path: ruta_maquina,
             default_state,
             first_state,
             any_transitions,
@@ -672,6 +673,8 @@ impl<'a> Conversor<'a> {
         es_entry: bool,
         estado_nombre: &HashMap<i64, String>,
         maquina_defaults: &HashMap<i64, String>,
+        maquina_rutas: &HashMap<i64, String>,
+        estados: &[StateDef],
         layer_defaults: &[Option<String>],
         out: &mut Vec<TransitionDef>,
     ) {
@@ -790,12 +793,29 @@ impl<'a> Conversor<'a> {
             None
         };
 
+        // Ruta Entry/Exit para OnStateMachineEnter/Exit: destino
+        // máquina = se entra por su Entry; IsExit = se sale por el
+        // Exit de la máquina que contiene al estado origen (su ruta
+        // es el padre de la ruta completa del estado). Destino
+        // estado directo: sin callback de máquina, como en Unity.
+        let via_machine = dst_machine.and_then(|mid| maquina_rutas.get(&mid).cloned());
+        let exit_machine = if is_exit {
+            estados
+                .iter()
+                .find(|e| e.name == from)
+                .and_then(|e| e.full_path.rsplit_once('.').map(|(padre, _)| padre.to_string()))
+        } else {
+            None
+        };
+
         out.push(TransitionDef {
             from: from.to_string(),
             to,
             conditions,
             fade,
             exit_time,
+            via_machine,
+            exit_machine,
         });
     }
 }
@@ -803,6 +823,8 @@ impl<'a> Conversor<'a> {
 struct MaquinaInfo {
     layer_idx: usize,
     machine_id: i64,
+    /// Ruta Unity completa de la máquina (capa + sub-máquinas).
+    path: String,
     default_state: Option<i64>,
     first_state: Option<i64>,
     any_transitions: Vec<i64>,
@@ -995,6 +1017,12 @@ pub fn convertir_controlador_docs(
         }
     }
 
+    let maquina_rutas: HashMap<i64, String> = reco
+        .maquinas
+        .iter()
+        .map(|m| (m.machine_id, m.path.clone()))
+        .collect();
+
     let mut layer_defaults: Vec<Option<String>> = vec![None; capas.len()];
     for (i, root) in layer_root_machine.iter().enumerate() {
         let mut def = root.and_then(|mid| maquina_defaults.get(&mid).cloned());
@@ -1037,6 +1065,8 @@ pub fn convertir_controlador_docs(
                 false,
                 &reco.estado_nombre,
                 &maquina_defaults,
+                &maquina_rutas,
+                &reco.estados,
                 &layer_defaults,
                 &mut transitions,
             );
@@ -1052,6 +1082,8 @@ pub fn convertir_controlador_docs(
                 false,
                 &reco.estado_nombre,
                 &maquina_defaults,
+                &maquina_rutas,
+                &reco.estados,
                 &layer_defaults,
                 &mut transitions,
             );
@@ -1064,6 +1096,8 @@ pub fn convertir_controlador_docs(
                 true,
                 &reco.estado_nombre,
                 &maquina_defaults,
+                &maquina_rutas,
+                &reco.estados,
                 &layer_defaults,
                 &mut transitions,
             );
@@ -1138,7 +1172,10 @@ AnimatorStateMachine:
     m_State: {fileID: 1102000001}
   - serializedVersion: 1
     m_State: {fileID: 1102000002}
-  m_ChildStateMachines: []
+  m_ChildStateMachines:
+  - serializedVersion: 1
+    m_StateMachine: {fileID: 1107000003}
+    m_Position: {x: 0, y: 0}
   m_AnyStateTransitions:
   - {fileID: 1101000003}
   m_EntryTransitions: []
@@ -1155,6 +1192,7 @@ AnimatorState:
   m_Transitions:
   - {fileID: 1101000001}
   - {fileID: 1101000002}
+  - {fileID: 1101000005}
   m_StateMachineBehaviours:
   - {fileID: 1140000001}
   - {fileID: 1140000003}
@@ -1258,6 +1296,51 @@ AnimatorStateTransition:
   m_TransitionOffset: 0
   m_ExitTime: 0
   m_HasExitTime: 0
+--- !u!1107 &1107000003
+AnimatorStateMachine:
+  m_Name: Sub
+  m_ChildStates:
+  - serializedVersion: 1
+    m_State: {fileID: 1102000004}
+  m_ChildStateMachines: []
+  m_AnyStateTransitions: []
+  m_EntryTransitions: []
+  m_StateMachineTransitions: {}
+  m_DefaultState: {fileID: 1102000004}
+--- !u!1102 &1102000004
+AnimatorState:
+  serializedVersion: 5
+  m_Name: Deep
+  m_Speed: 1
+  m_Transitions:
+  - {fileID: 1101000006}
+  m_Motion: {fileID: 7400000, guid: guid_idle, type: 2}
+--- !u!1101 &1101000005
+AnimatorStateTransition:
+  m_Name:
+  m_Conditions: []
+  m_DstStateMachine: {fileID: 1107000003}
+  m_DstState: {fileID: 0}
+  m_Solo: 0
+  m_Mute: 0
+  m_IsExit: 0
+  m_TransitionDuration: 0.1
+  m_TransitionOffset: 0
+  m_ExitTime: 0
+  m_HasExitTime: 0
+--- !u!1101 &1101000006
+AnimatorStateTransition:
+  m_Name:
+  m_Conditions: []
+  m_DstStateMachine: {fileID: 0}
+  m_DstState: {fileID: 0}
+  m_Solo: 0
+  m_Mute: 0
+  m_IsExit: 1
+  m_TransitionDuration: 0.1
+  m_TransitionOffset: 0
+  m_ExitTime: 0
+  m_HasExitTime: 0
 --- !u!114 &1140000001
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1314,7 +1397,7 @@ MonoBehaviour:
         assert_eq!(jump.kind, ParamKind::Trigger);
         assert_eq!(jump.default, 0.0);
 
-        assert_eq!(ctrl.states.len(), 3);
+        assert_eq!(ctrl.states.len(), 4);
         assert_eq!(ctrl.default_state.as_str(), "Idle");
 
         let idle = ctrl.state("Idle").expect("Idle");
@@ -1398,6 +1481,35 @@ MonoBehaviour:
         assert_eq!(raiz.behaviours.len(), 1);
         assert_eq!(raiz.behaviours[0].class, "MachineBehaviour");
         assert_eq!(raiz.behaviours[0].fields["nivel"], serde_json::json!(3));
+
+        // Rutas Entry/Exit: destino máquina conserva via_machine con
+        // la ruta completa; IsExit conserva exit_machine de la
+        // máquina que contiene al origen; destino estado directo,
+        // ninguna de las dos.
+        let deep = ctrl
+            .states
+            .iter()
+            .find(|e| e.full_path == "Base Layer.Sub.Deep")
+            .expect("Deep en sub-máquina");
+        let via = ctrl
+            .transitions
+            .iter()
+            .find(|t| t.via_machine.is_some())
+            .expect("transición vía Entry");
+        assert_eq!(via.from, "Idle");
+        assert_eq!(via.to, deep.name);
+        assert_eq!(via.via_machine.as_deref(), Some("Base Layer.Sub"));
+        assert_eq!(via.exit_machine, None);
+        let salida = ctrl
+            .transitions
+            .iter()
+            .find(|t| t.exit_machine.is_some())
+            .expect("transición IsExit");
+        assert_eq!(salida.from, deep.name);
+        assert_eq!(salida.exit_machine.as_deref(), Some("Base Layer.Sub"));
+        assert!(ctrl.transitions.iter().any(|t| {
+            t.from == "Idle" && t.to == "Walk" && t.via_machine.is_none() && t.exit_machine.is_none()
+        }));
     }
 
     #[test]
