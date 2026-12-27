@@ -340,7 +340,7 @@ jobs:
           # Comprobación: runtime type2 estático, sin rastro de libfuse.so.2.
           appimage="dist/GlassEnginer-Launcher-${VERSION}-linux-x64.AppImage"
           "./$appimage" --appimage-version
-          if strings -a "$appimage" | grep -q "libfuse.so.2"; then
+          if strings -a "$appimage" | grep -F "libfuse.so.2" >/dev/null; then
             echo "::error::El AppImage sigue pidiendo libfuse.so.2 (runtime legado)"
             exit 1
           fi
