@@ -5508,7 +5508,7 @@ private int _layer;
         public int GetLayerIndex(string layerName)
         {
             var meta = RuntimeBridge.AnimatorMetadata(EntityId);
-            if (meta is null)
+            if (meta is null || meta.Layers.Count == 0)
                 return layerName == "Base Layer" ? 0 : -1;
             for (int i = 0; i < meta.Layers.Count; i++)
                 if (meta.Layers[i].Name == layerName)
@@ -5615,7 +5615,7 @@ private int _layer;
         public string GetLayerName(int layerIndex)
         {
             var meta = RuntimeBridge.AnimatorMetadata(EntityId);
-            if (meta is null)
+            if (meta is null || meta.Layers.Count == 0)
                 return layerIndex == 0 ? "Base Layer" : "";
             for (int i = 0; i < meta.Layers.Count; i++)
                 if (meta.Layers[i].Index == layerIndex)

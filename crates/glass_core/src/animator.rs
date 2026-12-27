@@ -756,7 +756,16 @@ impl AnimatorData {
         &self,
         maquina: &StateMachineDef,
         controller: &AnimatorController,
+        destino: Option<&str>,
     ) -> bool {
+        // En un salto instantáneo el destino aún no recibió Enter
+        // cuando sale el origen: si vive en la misma máquina, la
+        // máquina no se abandona (sin MachineExit/Enter espurios).
+        if let Some(estado) = destino {
+            if Self::smb_maquina_contiene_estado(maquina, estado, controller) {
+                return true;
+            }
+        }
         if let Some(estado) = self.smb_entered.as_deref() {
             if Self::smb_maquina_contiene_estado(maquina, estado, controller) {
                 return true;
@@ -846,6 +855,7 @@ impl AnimatorData {
         clip_duration: &F,
         callbacks: &mut Vec<StateCallbackEvent>,
         forzar_todas: bool,
+        destino: Option<&str>,
     ) where
         F: Fn(&str) -> Option<f32>,
     {
@@ -858,7 +868,7 @@ impl AnimatorData {
             {
                 if forzar_todas
                     || (Self::smb_maquina_contiene_estado(maquina, estado, controller)
-                        && !self.smb_maquina_contiene_activo(maquina, controller))
+                        && !self.smb_maquina_contiene_activo(maquina, controller, destino))
                 {
                     candidatas.push((
                         maquina.path.matches('.').count(),
@@ -897,6 +907,7 @@ impl AnimatorData {
         clip_duration: &F,
         callbacks: &mut Vec<StateCallbackEvent>,
         forzar_todas_maquinas: bool,
+        destino: Option<&str>,
     ) where
         F: Fn(&str) -> Option<f32>,
     {
@@ -922,6 +933,7 @@ impl AnimatorData {
             clip_duration,
             callbacks,
             forzar_todas_maquinas,
+            destino,
         );
     }
 
@@ -953,6 +965,7 @@ impl AnimatorData {
                 &clip_duration,
                 &mut callbacks,
                 true,
+                None,
             );
         }
 
@@ -976,16 +989,30 @@ impl AnimatorData {
                     &clip_duration,
                     &mut callbacks,
                     true,
+                    None,
                 );
                 self.fade_from_state = None;
                 self.fade_from_time = 0.0;
                 self.fade_blend_times.clear();
             }
         }
-        // Un estado prefijado sin Enter registrado se considera ya entrado.
-        let prefijado_sin_enter = estado_actual_era_valido && self.smb_entered.is_none();
+        // Estado prefijado (persistido o tras carga) sin Enter
+        // registrado: como en Unity al habilitarse el Animator,
+        // recibe MachineEnter+Enter de verdad; si no, su Exit
+        // posterior llegaría sin Enter previo.
+        let prefijado_sin_enter = estado_actual_era_valido
+            && self.smb_entered.is_none()
+            && self.smb_exiting.is_none();
         if prefijado_sin_enter {
-            self.smb_entered = Some(self.current_state.clone());
+            let estado_prefijado = self.current_state.clone();
+            let tiempo_prefijado = self.state_time;
+            self.smb_emitir_entrada_estado(
+                controller,
+                &estado_prefijado,
+                tiempo_prefijado,
+                &clip_duration,
+                &mut callbacks,
+            );
         }
         // Alta inicial (o cambio de controlador que obliga a reasignar):
         // Enter del estado inicial, sin Update en este frame.
@@ -1213,15 +1240,23 @@ impl AnimatorData {
             }
             if self.fade_duration <= 0.0 || self.fade_elapsed >= self.fade_duration {
                 if let Some(from) = self.fade_from_state.clone() {
-                    let tiempo_saliente = self.fade_from_time;
-                    self.smb_emitir_salida_estado(
-                        controller,
-                        &from,
-                        tiempo_saliente,
-                        &clip_duration,
-                        &mut callbacks,
-                        false,
-                    );
+                    // Solo sale quien entró y aún no salió: un origen
+                    // ya despedido (p. ej. salto instantáneo previo)
+                    // no recibe un segundo OnStateExit.
+                    if self.smb_exiting.as_deref() == Some(from.as_str())
+                        || self.smb_entered.as_deref() == Some(from.as_str())
+                    {
+                        let tiempo_saliente = self.fade_from_time;
+                        self.smb_emitir_salida_estado(
+                            controller,
+                            &from,
+                            tiempo_saliente,
+                            &clip_duration,
+                            &mut callbacks,
+                            false,
+                            None,
+                        );
+                    }
                 }
                 self.fade_from_state = None;
                 self.fade_from_time = 0.0;
@@ -1269,6 +1304,7 @@ impl AnimatorData {
                             &clip_duration,
                             &mut callbacks,
                             false,
+                            Some(&to),
                         );
                         if !from_viejo.is_empty() {
                             self.smb_emitir_salida_estado(
@@ -1278,6 +1314,7 @@ impl AnimatorData {
                                 &clip_duration,
                                 &mut callbacks,
                                 false,
+                                Some(&to),
                             );
                         }
                     } else {
@@ -1298,6 +1335,7 @@ impl AnimatorData {
                                 &clip_duration,
                                 &mut callbacks,
                                 false,
+                                Some(&to),
                             );
                         }
                         self.smb_exiting = Some(actual_viejo.clone());
@@ -1363,6 +1401,7 @@ impl AnimatorData {
                         &clip_duration,
                         &mut callbacks,
                         false,
+                        Some(&to),
                     );
                 } else {
                     if !asignacion_inicial {
@@ -2186,6 +2225,48 @@ mod tests_eventos {
         assert_eq!(out.state_callbacks[1].machine_path, "SM.Sub");
         assert_eq!(out.state_callbacks[2].machine_path, "SM");
         assert_eq!(out.state_callbacks[1].state, "idle");
+    }
+
+    #[test]
+    fn smb_salto_instantaneo_misma_maquina_sin_machine_exit() {
+        // Peces 2026-12-27: Idle->Walk instantáneo dentro de la
+        // misma máquina no dispara MachineExit/MachineEnter, y el
+        // frame siguiente no repite el Exit del origen.
+        let mut walk = estado("walk", "walk", true);
+        walk.full_path = "SM.Sub.Walk".to_string();
+        let mut c = smb_ctrl_maquinas();
+        c.states.push(walk);
+        let mut a = AnimatorData::default();
+        let _ = a.advance(0.0, &c, dur);
+        a.pending_play = Some(("walk".to_string(), 0.0));
+        let out = a.advance(0.1, &c, dur);
+        let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, vec![StateCallbackKind::Exit, StateCallbackKind::Enter]);
+        assert_eq!(out.state_callbacks[0].state, "idle");
+        assert_eq!(out.state_callbacks[1].state, "walk");
+        let out = a.advance(0.1, &c, dur);
+        let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, vec![StateCallbackKind::Update]);
+        assert_eq!(out.state_callbacks[0].state, "walk");
+    }
+
+    #[test]
+    fn smb_estado_prefijado_recibe_enter() {
+        // Peces 2026-12-27: estado persistido sin Enter registrado
+        // recibe MachineEnter+Enter al primer advance.
+        let c = smb_ctrl_maquinas();
+        let mut a = animator("idle");
+        let out = a.advance(0.1, &c, dur);
+        let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                StateCallbackKind::MachineEnter,
+                StateCallbackKind::MachineEnter,
+                StateCallbackKind::Enter,
+                StateCallbackKind::Update
+            ]
+        );
     }
 
     #[test]

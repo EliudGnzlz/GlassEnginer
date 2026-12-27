@@ -6862,6 +6862,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             // Las instancias StateMachineBehaviour pertenecen al mismo
             // ensamblado/generación: se reconstruyen al siguiente uso.
             _smbRegistros.Clear();
+            _smbClasesInvalidas.Clear();
+            _smbAvisosCampos.Clear();
         }
     }
 
@@ -8247,10 +8249,6 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             {
                 hostJugando.EnsureAwake();
             }
-        _smbRegistros.Clear();
-        _smbClasesInvalidas.Clear();
-        _smbAvisosCampos.Clear();
-
             instance.StartIfNeeded();
             instance.Update(deltaTime);
         }
