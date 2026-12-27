@@ -13,10 +13,10 @@ glass_particles.workspace = true
 log.workspace = true
 netcorehost = "0.22.0"
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-serde_json = { workspace = true }
 env_logger.workspace = true
 # Sonda E2E Canvas/DDOL: escena real y reparto de cambio de escena
 # de glass_core (ya es dependencia normal; aquí se nombra para el test).

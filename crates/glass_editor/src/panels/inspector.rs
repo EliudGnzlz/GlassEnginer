@@ -5028,7 +5028,7 @@ impl InspectorPanel {
                                         .color(Color32::from_rgb(200, 120, 0)),
                                 );
                             }
-                            ui.label("Sin controlador suena un único clip (vacío = primer clip del modelo). Los parámetros y estados se editan en el .animator.json.");
+                            ui.label("Sin controlador suena un único clip (vacío = primer clip del modelo). Los parámetros, estados y StateMachineBehaviours se editan en el .animator.json.");
                         });
                         let cambio_clip = clip_comun && clip_local != clip_prim;
                         let cambio_speed = speed_comun && speed_local != speed_prim;
@@ -5142,7 +5142,7 @@ impl InspectorPanel {
                                 ui.label(texto_params);
                                 ui.end_row();
                             });
-                        ui.label("Sin controlador suena un único clip (vacío = primer clip del modelo). Los parámetros y estados se editan en el .animator.json.");
+                        ui.label("Sin controlador suena un único clip (vacío = primer clip del modelo). Los parámetros, estados y StateMachineBehaviours se editan en el .animator.json.");
                     });
                 }
                 if accion_animator == AccionCabecera::Quitar {

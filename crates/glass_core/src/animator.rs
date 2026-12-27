@@ -6,6 +6,34 @@
 use serde::{Deserialize, Serialize};
 use crate::scene::AnimatorData;
 
+/// Definición de un comportamiento de estado (StateMachineBehaviour)
+/// serializado desde el controlador.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StateBehaviourDef {
+    pub class: String,
+    #[serde(default)]
+    pub fields: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// Capa declarada del controlador.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LayerDef {
+    pub name: String,
+    #[serde(default)]
+    pub index: usize,
+}
+
+/// Metadatos de una máquina de estados del controlador.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StateMachineDef {
+    pub path: String,
+    #[serde(default)]
+    pub layer_index: usize,
+    #[serde(default)]
+    pub behaviours: Vec<StateBehaviourDef>,
+}
+
+
 // ---------------------------------------------------------------------------
 // Tipos del controlador (serializables)
 // ---------------------------------------------------------------------------
@@ -63,6 +91,45 @@ pub struct StateDef {
     /// Eventos de animación declarados en este estado.
     #[serde(default)]
     pub events: Vec<AnimEvent>,
+    /// Tag opcional del estado.
+    #[serde(default)]
+    pub tag: String,
+    /// Capa del estado dentro del controlador.
+    #[serde(default)]
+    pub layer_index: usize,
+    /// Ruta completa del estado (p. ej. "SM.Capa.Estado").
+    #[serde(default)]
+    pub full_path: String,
+    /// Comportamientos asociados al estado.
+    #[serde(default)]
+    pub behaviours: Vec<StateBehaviourDef>,
+}
+
+impl StateDef {
+    /// Devuelve `full_path` si está informado; si no, `name`.
+    pub fn full_path_or_name(&self) -> &str {
+        if self.full_path.is_empty() {
+            &self.name
+        } else {
+            &self.full_path
+        }
+    }
+
+    /// Nombre corto: segmento tras el último `.` de `full_path` o, en su
+    /// defecto, tras el último `/` de `name`.
+    pub fn short_name(&self) -> &str {
+        if !self.full_path.is_empty() {
+            if let Some(pos) = self.full_path.rfind('.') {
+                &self.full_path[pos + 1..]
+            } else {
+                &self.full_path
+            }
+        } else if let Some(pos) = self.name.rfind('/') {
+            &self.name[pos + 1..]
+        } else {
+            &self.name
+        }
+    }
 }
 
 /// Un hijo de un blend tree 1D: un clip que entra en la mezcla al
@@ -346,12 +413,98 @@ pub struct AnimatorController {
     pub transitions: Vec<TransitionDef>,
     #[serde(default)]
     pub default_state: String,
+    /// Capas declaradas del controlador.
+    #[serde(default)]
+    pub layers: Vec<LayerDef>,
+    /// Metadatos de las máquinas de estados del controlador.
+    #[serde(default)]
+    pub state_machines: Vec<StateMachineDef>,
 }
 
 impl AnimatorController {
     pub fn state(&self, name: &str) -> Option<&StateDef> {
         self.states.iter().find(|s| s.name == name)
     }
+
+    pub fn layer_name(&self, index: usize) -> Option<&str> {
+        self.layers
+            .iter()
+            .find(|layer| layer.index == index)
+            .map(|layer| layer.name.as_str())
+    }
+
+    pub fn state_machine_metadata_json(
+        &self,
+        controller_name: &str,
+        duration: &dyn Fn(&StateDef) -> Option<f32>,
+    ) -> String {
+        let layers: Vec<serde_json::Value> = self
+            .layers
+            .iter()
+            .map(|layer| {
+                serde_json::json!({
+                    "name": &layer.name,
+                    "index": layer.index,
+                })
+            })
+            .collect();
+        let states: Vec<serde_json::Value> = self
+            .states
+            .iter()
+            .map(|state| {
+                let length = duration(state).unwrap_or(0.0);
+                let behaviours: Vec<serde_json::Value> = state
+                    .behaviours
+                    .iter()
+                    .map(|behaviour| {
+                        serde_json::json!({
+                            "class": &behaviour.class,
+                            "fields": &behaviour.fields,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "name": &state.name,
+                    "fullPath": state.full_path_or_name(),
+                    "shortName": state.short_name(),
+                    "tag": &state.tag,
+                    "layerIndex": state.layer_index,
+                    "speed": state.speed,
+                    "length": length,
+                    "behaviours": behaviours,
+                })
+            })
+            .collect();
+        let state_machines: Vec<serde_json::Value> = self
+            .state_machines
+            .iter()
+            .map(|machine| {
+                let behaviours: Vec<serde_json::Value> = machine
+                    .behaviours
+                    .iter()
+                    .map(|behaviour| {
+                        serde_json::json!({
+                            "class": &behaviour.class,
+                            "fields": &behaviour.fields,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "path": &machine.path,
+                    "layerIndex": machine.layer_index,
+                    "behaviours": behaviours,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "controller": controller_name,
+            "layers": layers,
+            "states": states,
+            "stateMachines": state_machines,
+        })
+        .to_string()
+    }
+
 
     pub fn param(&self, name: &str) -> Option<&ParamDef> {
         self.parameters.iter().find(|p| p.name == name)
@@ -427,6 +580,30 @@ pub struct StateChangeEvent {
     pub entered: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateCallbackKind {
+    Enter,
+    Update,
+    Exit,
+    MachineEnter,
+    MachineExit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StateCallbackEvent {
+    pub kind: StateCallbackKind,
+    pub state: String,
+    pub full_path: String,
+    pub short_name: String,
+    pub tag: String,
+    pub layer_index: usize,
+    pub normalized_time: f32,
+    pub length: f32,
+    pub speed: f32,
+    pub machine_path: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdvanceOutput {
     pub samples: Vec<ClipSample>,
@@ -434,6 +611,55 @@ pub struct AdvanceOutput {
     pub fired_events: Vec<FiredAnimEvent>,
     /// Cambios de estado del frame — entradas y salidas — para StateMachineBehaviours.
     pub state_events: Vec<StateChangeEvent>,
+    pub state_callbacks: Vec<StateCallbackEvent>,
+}
+
+fn smb_crear_callback_estado<F>(
+    controller: &AnimatorController,
+    nombre_estado: &str,
+    kind: StateCallbackKind,
+    tiempo: f32,
+    clip_duration: &F,
+    machine_path: &str,
+    params: &std::collections::HashMap<String, f32>,
+) -> StateCallbackEvent
+where
+    F: Fn(&str) -> Option<f32>,
+{
+    match controller.state(nombre_estado) {
+        Some(state) => {
+            // Longitud del clip de referencia (hijo dominante si hay
+            // blend tree), la misma medida que exit_time.
+            let length = state_reference_clip(controller, nombre_estado, params)
+                .and_then(|clip| clip_duration(&clip))
+                .unwrap_or(0.0);
+            let normalized_time = if length > 0.0 { tiempo / length } else { 0.0 };
+            StateCallbackEvent {
+                kind,
+                state: nombre_estado.to_string(),
+                full_path: state.full_path_or_name().to_string(),
+                short_name: state.short_name().to_string(),
+                tag: state.tag.clone(),
+                layer_index: state.layer_index,
+                normalized_time,
+                length,
+                speed: state.speed,
+                machine_path: machine_path.to_string(),
+            }
+        }
+        None => StateCallbackEvent {
+            kind,
+            state: nombre_estado.to_string(),
+            full_path: nombre_estado.to_string(),
+            short_name: nombre_estado.to_string(),
+            tag: String::new(),
+            layer_index: 0,
+            normalized_time: 0.0,
+            length: 0.0,
+            speed: 1.0,
+            machine_path: machine_path.to_string(),
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -511,6 +737,194 @@ impl AnimatorData {
         }
     }
 
+    fn smb_maquina_contiene_estado(
+        maquina: &StateMachineDef,
+        estado: &str,
+        controller: &AnimatorController,
+    ) -> bool {
+        let Some(state) = controller.state(estado) else {
+            return false;
+        };
+        if maquina.layer_index != state.layer_index {
+            return false;
+        }
+        let prefijo = format!("{}.", maquina.path);
+        state.full_path_or_name().starts_with(&prefijo)
+    }
+
+    fn smb_maquina_contiene_activo(
+        &self,
+        maquina: &StateMachineDef,
+        controller: &AnimatorController,
+    ) -> bool {
+        if let Some(estado) = self.smb_entered.as_deref() {
+            if Self::smb_maquina_contiene_estado(maquina, estado, controller) {
+                return true;
+            }
+        }
+        if let Some(estado) = self.smb_exiting.as_deref() {
+            if Self::smb_maquina_contiene_estado(maquina, estado, controller) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn smb_emitir_machine_enter<F>(
+        &mut self,
+        controller: &AnimatorController,
+        estado: &str,
+        tiempo: f32,
+        clip_duration: &F,
+        callbacks: &mut Vec<StateCallbackEvent>,
+    ) where
+        F: Fn(&str) -> Option<f32>,
+    {
+        let mut candidatas: Vec<(usize, usize, String)> = Vec::new();
+        for maquina in &controller.state_machines {
+            if Self::smb_maquina_contiene_estado(maquina, estado, controller)
+                && !self
+                    .smb_machines
+                    .iter()
+                    .any(|path| path == &maquina.path)
+            {
+                candidatas.push((
+                    maquina.path.matches('.').count(),
+                    maquina.layer_index,
+                    maquina.path.clone(),
+                ));
+            }
+        }
+        candidatas.sort_by_key(|(profundidad, _, _)| *profundidad);
+        for (_, layer_index, path) in candidatas {
+            if self.smb_machines.iter().any(|p| p == &path) {
+                continue;
+            }
+            self.smb_machines.push(path.clone());
+            let mut evento = smb_crear_callback_estado(
+                controller,
+                estado,
+                StateCallbackKind::MachineEnter,
+                tiempo,
+                clip_duration,
+                &path,
+                &self.params,
+            );
+            evento.layer_index = layer_index;
+            callbacks.push(evento);
+        }
+    }
+
+    fn smb_emitir_entrada_estado<F>(
+        &mut self,
+        controller: &AnimatorController,
+        estado: &str,
+        tiempo: f32,
+        clip_duration: &F,
+        callbacks: &mut Vec<StateCallbackEvent>,
+    ) where
+        F: Fn(&str) -> Option<f32>,
+    {
+        self.smb_emitir_machine_enter(controller, estado, tiempo, clip_duration, callbacks);
+        callbacks.push(smb_crear_callback_estado(
+            controller,
+            estado,
+            StateCallbackKind::Enter,
+            tiempo,
+            clip_duration,
+            "",
+            &self.params,
+        ));
+        self.smb_entered = Some(estado.to_string());
+    }
+
+    fn smb_emitir_machine_exit<F>(
+        &mut self,
+        controller: &AnimatorController,
+        estado: &str,
+        tiempo: f32,
+        clip_duration: &F,
+        callbacks: &mut Vec<StateCallbackEvent>,
+        forzar_todas: bool,
+    ) where
+        F: Fn(&str) -> Option<f32>,
+    {
+        let mut candidatas: Vec<(usize, usize, String)> = Vec::new();
+        for path_registrado in self.smb_machines.clone() {
+            if let Some(maquina) = controller
+                .state_machines
+                .iter()
+                .find(|maquina| maquina.path.as_str() == path_registrado.as_str())
+            {
+                if forzar_todas
+                    || (Self::smb_maquina_contiene_estado(maquina, estado, controller)
+                        && !self.smb_maquina_contiene_activo(maquina, controller))
+                {
+                    candidatas.push((
+                        maquina.path.matches('.').count(),
+                        maquina.layer_index,
+                        maquina.path.clone(),
+                    ));
+                }
+            } else if forzar_todas {
+                candidatas.push((path_registrado.matches('.').count(), 0, path_registrado));
+            }
+        }
+        candidatas.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, layer_index, path) in candidatas {
+            if let Some(pos) = self.smb_machines.iter().position(|p| p == &path) {
+                self.smb_machines.remove(pos);
+            }
+            let mut evento = smb_crear_callback_estado(
+                controller,
+                estado,
+                StateCallbackKind::MachineExit,
+                tiempo,
+                clip_duration,
+                &path,
+                &self.params,
+            );
+            evento.layer_index = layer_index;
+            callbacks.push(evento);
+        }
+    }
+
+    fn smb_emitir_salida_estado<F>(
+        &mut self,
+        controller: &AnimatorController,
+        estado: &str,
+        tiempo: f32,
+        clip_duration: &F,
+        callbacks: &mut Vec<StateCallbackEvent>,
+        forzar_todas_maquinas: bool,
+    ) where
+        F: Fn(&str) -> Option<f32>,
+    {
+        callbacks.push(smb_crear_callback_estado(
+            controller,
+            estado,
+            StateCallbackKind::Exit,
+            tiempo,
+            clip_duration,
+            "",
+            &self.params,
+        ));
+        if self.smb_entered.as_deref() == Some(estado) {
+            self.smb_entered = None;
+        }
+        if self.smb_exiting.as_deref() == Some(estado) {
+            self.smb_exiting = None;
+        }
+        self.smb_emitir_machine_exit(
+            controller,
+            estado,
+            tiempo,
+            clip_duration,
+            callbacks,
+            forzar_todas_maquinas,
+        );
+    }
+
     pub fn advance<F>(
         &mut self,
         dt: f32,
@@ -520,14 +934,31 @@ impl AnimatorData {
     where
         F: Fn(&str) -> Option<f32>,
     {
+        let mut callbacks: Vec<StateCallbackEvent> = Vec::new();
         // Estado a la entrada del frame (para StateMachineBehaviours):
         // si no existe en el controlador (p. ej. el primer frame, con
         // current_state vacío), no cuenta como «salida» de nada.
         let estado_previo = self.current_state.clone();
         let previo_valido = controller.state(&estado_previo).is_some();
+        let estado_previo_vacio = estado_previo.is_empty();
+        let estado_actual_era_valido = previo_valido;
+        let hubo_cambio_controlador_actual = !previo_valido && !estado_previo_vacio;
+
+        if hubo_cambio_controlador_actual {
+            let tiempo_previo = self.state_time;
+            self.smb_emitir_salida_estado(
+                controller,
+                &estado_previo,
+                tiempo_previo,
+                &clip_duration,
+                &mut callbacks,
+                true,
+            );
+        }
 
         // Inicializar estado actual si hace falta.
-        if controller.state(&self.current_state).is_none() {
+        let asignacion_inicial = !estado_actual_era_valido;
+        if asignacion_inicial {
             self.current_state = controller.default_state.clone();
             self.state_time = 0.0;
         }
@@ -535,12 +966,38 @@ impl AnimatorData {
         // menor): un fundido cuyo origen ya no existe en el
         // controlador vigente se descarta, y los relojes de blend de
         // clips ajenos a este controlador se podan.
-        if let Some(from) = &self.fade_from_state {
-            if controller.state(from).is_none() {
+        if let Some(from) = self.fade_from_state.clone() {
+            if controller.state(&from).is_none() {
+                let tiempo_saliente = self.fade_from_time;
+                self.smb_emitir_salida_estado(
+                    controller,
+                    &from,
+                    tiempo_saliente,
+                    &clip_duration,
+                    &mut callbacks,
+                    true,
+                );
                 self.fade_from_state = None;
                 self.fade_from_time = 0.0;
                 self.fade_blend_times.clear();
             }
+        }
+        // Un estado prefijado sin Enter registrado se considera ya entrado.
+        let prefijado_sin_enter = estado_actual_era_valido && self.smb_entered.is_none();
+        if prefijado_sin_enter {
+            self.smb_entered = Some(self.current_state.clone());
+        }
+        // Alta inicial (o cambio de controlador que obliga a reasignar):
+        // Enter del estado inicial, sin Update en este frame.
+        if asignacion_inicial && controller.state(&self.current_state).is_some() {
+            let estado_inicial = self.current_state.clone();
+            self.smb_emitir_entrada_estado(
+                controller,
+                &estado_inicial,
+                0.0,
+                &clip_duration,
+                &mut callbacks,
+            );
         }
         {
             let mut validos: std::collections::HashSet<&str> = std::collections::HashSet::new();
@@ -755,9 +1212,33 @@ impl AnimatorData {
                 }
             }
             if self.fade_duration <= 0.0 || self.fade_elapsed >= self.fade_duration {
+                if let Some(from) = self.fade_from_state.clone() {
+                    let tiempo_saliente = self.fade_from_time;
+                    self.smb_emitir_salida_estado(
+                        controller,
+                        &from,
+                        tiempo_saliente,
+                        &clip_duration,
+                        &mut callbacks,
+                        false,
+                    );
+                }
                 self.fade_from_state = None;
                 self.fade_from_time = 0.0;
                 self.fade_blend_times.clear();
+                if controller.state(&self.current_state).is_some() {
+                    let actual = self.current_state.clone();
+                    let tiempo = self.state_time;
+                    callbacks.push(smb_crear_callback_estado(
+                        controller,
+                        &actual,
+                        StateCallbackKind::Update,
+                        tiempo,
+                        &clip_duration,
+                        "",
+                        &self.params,
+                    ));
+                }
             } else {
                 // Auditoría (menor): durante el fundido TAMBIÉN se
                 // atienden las peticiones y las transiciones (antes
@@ -776,12 +1257,88 @@ impl AnimatorData {
                     fired = self.eval_transitions(controller, &clip_duration, tiempo_ciclo);
                 }
                 if let Some((to, fade)) = fired {
+                    let from_viejo = self.fade_from_state.clone().unwrap_or_default();
+                    let actual_viejo = self.current_state.clone();
+                    let tiempo_saliente_viejo = self.fade_from_time;
+                    let tiempo_actual_viejo = self.state_time;
+                    if fade <= 0.0 {
+                        self.smb_emitir_salida_estado(
+                            controller,
+                            &actual_viejo,
+                            tiempo_actual_viejo,
+                            &clip_duration,
+                            &mut callbacks,
+                            false,
+                        );
+                        if !from_viejo.is_empty() {
+                            self.smb_emitir_salida_estado(
+                                controller,
+                                &from_viejo,
+                                tiempo_saliente_viejo,
+                                &clip_duration,
+                                &mut callbacks,
+                                false,
+                            );
+                        }
+                    } else {
+                        callbacks.push(smb_crear_callback_estado(
+                            controller,
+                            &actual_viejo,
+                            StateCallbackKind::Update,
+                            tiempo_actual_viejo,
+                            &clip_duration,
+                            "",
+                            &self.params,
+                        ));
+                        if !from_viejo.is_empty() {
+                            self.smb_emitir_salida_estado(
+                                controller,
+                                &from_viejo,
+                                tiempo_saliente_viejo,
+                                &clip_duration,
+                                &mut callbacks,
+                                false,
+                            );
+                        }
+                        self.smb_exiting = Some(actual_viejo.clone());
+                    }
                     self.fade_from_state = None;
                     self.fade_from_time = 0.0;
                     self.fade_blend_times.clear();
                     self.fade_elapsed = 0.0;
                     self.fade_duration = 0.0;
-                    self.start_fade(to, fade);
+                    self.start_fade(to.clone(), fade);
+                    self.smb_emitir_entrada_estado(
+                        controller,
+                        &to,
+                        0.0,
+                        &clip_duration,
+                        &mut callbacks,
+                    );
+                } else {
+                    if let Some(from) = self.fade_from_state.clone() {
+                        let tiempo_saliente = self.fade_from_time;
+                        callbacks.push(smb_crear_callback_estado(
+                            controller,
+                            &from,
+                            StateCallbackKind::Update,
+                            tiempo_saliente,
+                            &clip_duration,
+                            "",
+                            &self.params,
+                        ));
+                    }
+                    let actual = self.current_state.clone();
+                    let tiempo_actual = self.state_time;
+                    callbacks.push(smb_crear_callback_estado(
+                        controller,
+                        &actual,
+                        StateCallbackKind::Update,
+                        tiempo_actual,
+                        &clip_duration,
+                        "",
+                        &self.params,
+                    ));
                 }
             }
         } else {
@@ -796,7 +1353,53 @@ impl AnimatorData {
                 fired = self.eval_transitions(controller, &clip_duration, tiempo_ciclo);
             }
             if let Some((to, fade)) = fired {
-                self.start_fade(to, fade);
+                let actual_previo = self.current_state.clone();
+                let tiempo_previo = self.state_time;
+                if fade <= 0.0 {
+                    self.smb_emitir_salida_estado(
+                        controller,
+                        &actual_previo,
+                        tiempo_previo,
+                        &clip_duration,
+                        &mut callbacks,
+                        false,
+                    );
+                } else {
+                    if !asignacion_inicial {
+                        callbacks.push(smb_crear_callback_estado(
+                            controller,
+                            &actual_previo,
+                            StateCallbackKind::Update,
+                            tiempo_previo,
+                            &clip_duration,
+                            "",
+                            &self.params,
+                        ));
+                    }
+                    self.smb_exiting = Some(actual_previo.clone());
+                }
+                self.start_fade(to.clone(), fade);
+                self.smb_emitir_entrada_estado(
+                    controller,
+                    &to,
+                    0.0,
+                    &clip_duration,
+                    &mut callbacks,
+                );
+            } else if !asignacion_inicial {
+                if controller.state(&self.current_state).is_some() {
+                    let actual = self.current_state.clone();
+                    let tiempo = self.state_time;
+                    callbacks.push(smb_crear_callback_estado(
+                        controller,
+                        &actual,
+                        StateCallbackKind::Update,
+                        tiempo,
+                        &clip_duration,
+                        "",
+                        &self.params,
+                    ));
+                }
             }
         }
 
@@ -844,6 +1447,7 @@ impl AnimatorData {
                 samples,
                 fired_events: eventos,
                 state_events: cambios_estado,
+                state_callbacks: callbacks,
             }
         } else {
             let actual = self.current_state.clone();
@@ -851,6 +1455,7 @@ impl AnimatorData {
                 samples: self.state_samples(controller, &actual, &self.blend_times),
                 fired_events: eventos,
                 state_events: cambios_estado,
+                state_callbacks: callbacks,
             }
         }
     }
@@ -1020,6 +1625,10 @@ mod fsm_tests {
             blend2d: None,
             root_motion: false,
             events: Vec::new(),
+            tag: String::new(),
+            layer_index: 0,
+            full_path: String::new(),
+            behaviours: Vec::new(),
         }
     }
 
@@ -1045,6 +1654,8 @@ mod fsm_tests {
                 transition("*", "Jump", vec![condition("jump", ConditionOp::Eq, 1.0)], 0.1, None),
                 transition("Jump", "Idle", vec![], 0.0, Some(1.0)),
             ],
+            layers: Vec::new(),
+            state_machines: Vec::new(),
         }
     }
 
@@ -1232,6 +1843,10 @@ mod fsm_tests {
             blend2d: None,
             root_motion: false,
             events: Vec::new(),
+            tag: String::new(),
+            layer_index: 0,
+            full_path: String::new(),
+            behaviours: Vec::new(),
         });
         c.transitions.clear();
         let mut a = animator();
@@ -1298,6 +1913,10 @@ mod fsm_tests {
             blend2d: None,
             root_motion: false,
             events: Vec::new(),
+            tag: String::new(),
+            layer_index: 0,
+            full_path: String::new(),
+            behaviours: Vec::new(),
         });
         c.transitions.push(transition("Locomocion", "Idle", vec![], 0.0, Some(0.5)));
 
@@ -1375,6 +1994,10 @@ mod tests_eventos {
             blend2d: None,
             root_motion: false,
             events,
+            tag: String::new(),
+            layer_index: 0,
+            full_path: String::new(),
+            behaviours: Vec::new(),
         }
     }
 
@@ -1393,6 +2016,8 @@ mod tests_eventos {
             states,
             transitions: vec![],
             default_state: default_state.to_string(),
+            layers: Vec::new(),
+            state_machines: Vec::new(),
         }
     }
 
@@ -1401,6 +2026,200 @@ mod tests_eventos {
             current_state: current_state.to_string(),
             ..Default::default()
         }
+    }
+
+    fn estado(name: &str, clip: &str, bucle: bool) -> StateDef {
+        state_def(name, clip, 1.0, bucle, None, Vec::new())
+    }
+
+    fn smb_ctrl_tres() -> AnimatorController {
+        AnimatorController {
+            parameters: Vec::new(),
+            states: vec![
+                estado("idle", "idle", true),
+                estado("walk", "walk", true),
+                estado("run", "jump", true),
+            ],
+            transitions: Vec::new(),
+            default_state: "idle".to_string(),
+            layers: Vec::new(),
+            state_machines: Vec::new(),
+        }
+    }
+
+    fn smb_ctrl_maquinas() -> AnimatorController {
+        let mut dentro = estado("idle", "idle", true);
+        dentro.full_path = "SM.Sub.Idle".to_string();
+        dentro.layer_index = 0;
+        let mut fuera = estado("otro", "walk", true);
+        fuera.full_path = "Otro".to_string();
+        fuera.layer_index = 0;
+        AnimatorController {
+            parameters: Vec::new(),
+            states: vec![dentro, fuera],
+            transitions: Vec::new(),
+            default_state: "idle".to_string(),
+            layers: Vec::new(),
+            state_machines: vec![
+                StateMachineDef {
+                    path: "SM".to_string(),
+                    layer_index: 0,
+                    behaviours: Vec::new(),
+                },
+                StateMachineDef {
+                    path: "SM.Sub".to_string(),
+                    layer_index: 0,
+                    behaviours: Vec::new(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn smb_secuencia_con_fundido() {
+        let c = smb_ctrl_tres();
+        let mut a = AnimatorData::default();
+        let out = a.advance(0.0, &c, dur);
+        let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, vec![StateCallbackKind::Enter]);
+        assert_eq!(out.state_callbacks[0].state, "idle");
+
+        let out = a.advance(0.1, &c, dur);
+        let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, vec![StateCallbackKind::Update]);
+
+        a.pending_play = Some(("walk".to_string(), 0.5));
+        let out = a.advance(0.1, &c, dur);
+        let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![StateCallbackKind::Update, StateCallbackKind::Enter]
+        );
+        assert_eq!(out.state_callbacks[0].state, "idle");
+        assert_eq!(out.state_callbacks[1].state, "walk");
+
+        let out = a.advance(0.1, &c, dur);
+        let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![StateCallbackKind::Update, StateCallbackKind::Update]
+        );
+        assert_eq!(out.state_callbacks[0].state, "idle");
+        assert_eq!(out.state_callbacks[1].state, "walk");
+
+        let out = a.advance(0.5, &c, dur);
+        let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![StateCallbackKind::Exit, StateCallbackKind::Update]
+        );
+        assert_eq!(out.state_callbacks[0].state, "idle");
+        assert_eq!(out.state_callbacks[1].state, "walk");
+    }
+
+    #[test]
+    fn smb_salto_instantaneo() {
+        let c = smb_ctrl_tres();
+        let mut a = AnimatorData::default();
+        let _ = a.advance(0.0, &c, dur);
+        a.pending_play = Some(("walk".to_string(), 0.0));
+        let out = a.advance(0.1, &c, dur);
+        let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, vec![StateCallbackKind::Exit, StateCallbackKind::Enter]);
+        assert_eq!(out.state_callbacks[0].state, "idle");
+        assert_eq!(out.state_callbacks[1].state, "walk");
+    }
+
+    #[test]
+    fn smb_interrupcion_de_fundido() {
+        let c = smb_ctrl_tres();
+        let mut a = AnimatorData::default();
+        let _ = a.advance(0.0, &c, dur);
+        a.pending_play = Some(("walk".to_string(), 0.5));
+        let _ = a.advance(0.1, &c, dur);
+
+        a.pending_play = Some(("run".to_string(), 0.3));
+        let out = a.advance(0.1, &c, dur);
+        let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                StateCallbackKind::Update,
+                StateCallbackKind::Exit,
+                StateCallbackKind::Enter
+            ]
+        );
+        assert_eq!(out.state_callbacks[0].state, "walk");
+        assert_eq!(out.state_callbacks[1].state, "idle");
+        assert_eq!(out.state_callbacks[2].state, "run");
+    }
+
+    #[test]
+    fn smb_maquina_y_submaquina() {
+        let c = smb_ctrl_maquinas();
+        let mut a = AnimatorData::default();
+        let out = a.advance(0.0, &c, dur);
+        let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                StateCallbackKind::MachineEnter,
+                StateCallbackKind::MachineEnter,
+                StateCallbackKind::Enter
+            ]
+        );
+        assert_eq!(out.state_callbacks[0].machine_path, "SM");
+        assert_eq!(out.state_callbacks[1].machine_path, "SM.Sub");
+
+        a.pending_play = Some(("otro".to_string(), 0.0));
+        let out = a.advance(0.1, &c, dur);
+        let kinds: Vec<_> = out.state_callbacks.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                StateCallbackKind::Exit,
+                StateCallbackKind::MachineExit,
+                StateCallbackKind::MachineExit,
+                StateCallbackKind::Enter
+            ]
+        );
+        assert_eq!(out.state_callbacks[1].machine_path, "SM.Sub");
+        assert_eq!(out.state_callbacks[2].machine_path, "SM");
+        assert_eq!(out.state_callbacks[1].state, "idle");
+    }
+
+    #[test]
+    fn smb_evento_con_metadatos() {
+        let mut st = estado("idle", "idle", true);
+        st.speed = 2.0;
+        st.tag = "etiqueta".to_string();
+        st.layer_index = 2;
+        st.full_path = "L2.Capa.Idle".to_string();
+        let c = AnimatorController {
+            parameters: Vec::new(),
+            states: vec![st],
+            transitions: Vec::new(),
+            default_state: "idle".to_string(),
+            layers: vec![LayerDef {
+                name: "Capa".to_string(),
+                index: 2,
+            }],
+            state_machines: Vec::new(),
+        };
+        assert_eq!(c.layer_name(2), Some("Capa"));
+        let mut a = AnimatorData::default();
+        let _ = a.advance(0.0, &c, dur);
+        let out = a.advance(0.1, &c, dur);
+        assert_eq!(out.state_callbacks.len(), 1);
+        let cb = &out.state_callbacks[0];
+        assert_eq!(cb.kind, StateCallbackKind::Update);
+        assert_eq!(cb.tag, "etiqueta");
+        assert_eq!(cb.layer_index, 2);
+        assert_eq!(cb.full_path, "L2.Capa.Idle");
+        assert_eq!(cb.short_name, "Idle");
+        assert!((cb.length - 2.0).abs() < 1e-6);
+        assert!((cb.normalized_time - 0.1).abs() < 1e-6);
+        assert!((cb.speed - 2.0).abs() < 1e-6);
     }
 
     fn dur(clip: &str) -> Option<f32> {
@@ -1569,6 +2388,10 @@ mod tests_eventos {
             }),
             root_motion: false,
             events: vec![],
+            tag: String::new(),
+            layer_index: 0,
+            full_path: String::new(),
+            behaviours: Vec::new(),
         };
         let c = controller(vec![st], "Movimiento");
         let mut a = animator("Movimiento");
@@ -1611,6 +2434,10 @@ mod tests_eventos {
             }),
             root_motion: false,
             events: vec![],
+            tag: String::new(),
+            layer_index: 0,
+            full_path: String::new(),
+            behaviours: Vec::new(),
         };
         let c = controller(vec![st], "Movimiento");
         let mut a = animator("Movimiento");
@@ -1750,11 +2577,17 @@ mod tests_estados {
             blend2d: None,
             root_motion: false,
             events: Vec::new(),
+            tag: String::new(),
+            layer_index: 0,
+            full_path: String::new(),
+            behaviours: Vec::new(),
         }
     }
 
     fn ctrl() -> AnimatorController {
         AnimatorController {
+            layers: Vec::new(),
+            state_machines: Vec::new(),
             parameters: vec![
                 ParamDef { name: "walk".to_string(), kind: ParamKind::Bool, default: 0.0 },
                 ParamDef { name: "jump".to_string(), kind: ParamKind::Trigger, default: 0.0 },

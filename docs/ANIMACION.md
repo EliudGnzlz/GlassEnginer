@@ -66,33 +66,47 @@ Declarados en el JSON del controlador, en el estado (`events` de
 
 ## StateMachineBehaviours
 
-El behaviour de una entidad con Animator recibe los cambios de
-estado de su máquina:
+Dos caminos, como en Unity:
 
-```csharp
-public override void OnStateEnter(string state) { }
-public override void OnStateExit(string state) { }
-```
+1. **Clases `StateMachineBehaviour` adjuntas** a estados o máquinas
+   del controlador. El importador convierte `m_StateMachineBehaviours`
+   de `AnimatorState`/`AnimatorStateMachine` (clase y campos
+   serializados; script no convertido se omite con aviso) a
+   `behaviours` del estado/máquina en el `.animator.json`, junto a
+   `tag`, `layer_index`, `full_path` (`Capa.Sub.Estado`), `layers` y
+   `state_machines`. En el editor esos datos se editan hoy en el JSON
+   del controlador (sin editor visual de behaviours: deuda).
+2. El behaviour de la entidad sigue recibiendo
+   `OnStateEnter(string)` / `OnStateExit(string)` (GlassBehaviour).
 
-- La detección vive en `AnimatorData::advance`: se compara el
-  estado a la entrada y a la salida del frame, lo que cubre
-  transiciones por condición, peticiones `Play`/`CrossFade` y el
-  **alta inicial** (el primer frame emite solo la entrada al
-  estado por defecto, sin salida).
-- En un fundido, la salida del origen y la entrada al destino se
-  notifican **al arrancar el fundido**, no al completarse: un
-  `CrossFade` de 0,5 s entrega ambos callbacks en el mismo frame.
-  Un cambio intermedio dentro del mismo frame (fundido
-  interrumpido) notifica el cambio neto del frame.
-- `Play` al estado ya activo no emite nada (sin salida ni
-  re-entrada), como en Unity.
-- Entrega: export gestionado `DispatchStateEvent` con la misma
-  resolución tolerante que los eventos; telemetría en
+Semántica de callbacks (en `AnimatorData::advance`): `OnStateEnter`
+la primera frame, `OnStateUpdate` cada frame excepto primera y
+última, `OnStateExit` la última; en fundido el saliente actualiza
+hasta completar y sale entonces, con orden current/interrupted/next
+al interrumpir. `OnStateMachineEnter/Exit` rodean la entrada/salida
+de los estados de la máquina. `AnimatorStateInfo` trae hashes de ruta
+y nombre corto, `tagHash`, `normalizedTime`, `length` (clip de
+referencia) y `speed` del estado; `layerIndex` es el real del estado.
+Una copia de cada adjunto por Animator, con sus campos serializados;
+`GetBehaviour<T>` devuelve la primera que coincide o deriva (null si
+ninguna) y `GetBehaviours<T>` todas (null si ninguna, como Unity),
+con sobrecarga `(fullPathHash, layerIndex)`. Una excepción en un
+callback se registra y no impide los demás.
+
+Deudas declaradas: `OnStateMove`/`OnStateIK` no se invocan (sin fase
+de root motion/IK que los sostenga); las capas del controlador se
+aplanan en una sola máquina (el `layerIndex` viaja, pero no hay
+máquinas por capa ni capas sincronizadas); `Play` al estado ya activo
+no re-entra.
+
+- Entrega: export gestionado `DispatchStateMachineBehaviour` (JSON
+  por evento) y puente de metadatos `InitAnimatorBehaviourBridge`,
+  ambos con resolución tolerante; telemetría de cambios en
   `glass_animator_state` como `recent_state_events`.
-- Prueba física: `PruebaEstadosAnim.scene.json` con
-  `EstadoAnimTest.cs` sobre el controlador `xbot`: secuencia
-  completa Idle → Walk → Idle → Walk (CrossFade) → Idle verificada
-  en el log y por MCP, sin duplicados al completarse los fundidos.
+- Prueba física: sonda E2E `crates/glass_scripting/tests/smb_e2e.rs`
+  (orden Enter/Update/Exit y de máquina, stateInfo medido,
+  GetBehaviour(s), excepción que no tumba el resto) sobre escenario
+  propio; corre en CI con la DLL compilada.
 
 ## Blend trees 2D
 

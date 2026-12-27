@@ -5500,8 +5500,21 @@ private int _layer;
 
         private readonly System.Collections.Generic.Dictionary<int, float> _pesosCapa = new();
 
-        /// <summary>Índice de capa por nombre (v1: -1 si no es Base Layer).</summary>
-        public int GetLayerIndex(string layerName) => layerName == "Base Layer" ? 0 : -1;
+        /// <summary>
+        /// Índice de la capa con ese nombre según los metadatos del controlador,
+        /// o -1 si no existe. Sin metadato se conserva el respaldo v1: 0 para
+        /// "Base Layer" y -1 para el resto.
+        /// </summary>
+        public int GetLayerIndex(string layerName)
+        {
+            var meta = RuntimeBridge.AnimatorMetadata(EntityId);
+            if (meta is null)
+                return layerName == "Base Layer" ? 0 : -1;
+            for (int i = 0; i < meta.Layers.Count; i++)
+                if (meta.Layers[i].Name == layerName)
+                    return meta.Layers[i].Index;
+            return -1;
+        }
 
         /// <summary>Si existe el estado (v1: respaldo, false).</summary>
         public bool HasState(int layerIndex, int stateID) => false;
@@ -5521,12 +5534,56 @@ private int _layer;
         /// <summary>Fija el objetivo IK (respaldo v1).</summary>
         public void SetTarget(AvatarTarget target, float targetNormalizedTime) { }
 
-        /// <summary>Comportamientos de estado (v1: vacío).</summary>
-        public T[] GetBehaviours<T>() where T : StateMachineBehaviour =>
-            System.Array.Empty<T>();
+        /// <summary>
+        /// Todos los comportamientos de estado de la entidad que sean
+        /// <typeparamref name="T"/>. Devuelve null si no hay ninguno, como Unity.
+        /// </summary>
+        public T[]? GetBehaviours<T>() where T : StateMachineBehaviour =>
+            FiltrarBehaviours<T>(RuntimeBridge.StateMachineBehavioursDe(EntityId, null, null));
 
-        /// <summary>Comportamiento de estado (v1: null).</summary>
-        public T? GetBehaviour<T>() where T : StateMachineBehaviour => null;
+        /// <summary>
+        /// Comportamientos de estado registrados para el estado indicado (hash
+        /// de ruta completa y capa) que sean <typeparamref name="T"/>. Devuelve
+        /// null si no hay ninguno, como Unity.
+        /// </summary>
+        public T[]? GetBehaviours<T>(int fullPathHash, int layerIndex) where T : StateMachineBehaviour =>
+            FiltrarBehaviours<T>(RuntimeBridge.StateMachineBehavioursDe(EntityId, fullPathHash, layerIndex));
+
+        /// <summary>
+        /// Primer comportamiento de estado de la entidad que sea
+        /// <typeparamref name="T"/> (o derive de ella), o null si no hay ninguno.
+        /// </summary>
+        public T? GetBehaviour<T>() where T : StateMachineBehaviour
+        {
+            var lista = RuntimeBridge.StateMachineBehavioursDe(EntityId, null, null);
+            for (int i = 0; i < lista.Count; i++)
+                if (lista[i] is T t)
+                    return t;
+            return null;
+        }
+
+        /// <summary>
+        /// Filtra los comportamientos a las instancias de <typeparamref name="T"/>.
+        /// Devuelve null si no queda ninguna, como Unity.
+        /// </summary>
+        private static T[]? FiltrarBehaviours<T>(System.Collections.Generic.List<StateMachineBehaviour> lista)
+            where T : StateMachineBehaviour
+        {
+            if (lista is null || lista.Count == 0)
+                return null;
+            int n = 0;
+            for (int i = 0; i < lista.Count; i++)
+                if (lista[i] is T)
+                    n++;
+            if (n == 0)
+                return null;
+            var res = new T[n];
+            int j = 0;
+            for (int i = 0; i < lista.Count; i++)
+                if (lista[i] is T t)
+                    res[j++] = t;
+            return res;
+        }
 
         /// <summary>Pivote de pies activo (respaldo v1).</summary>
         public float feetPivotActive { get; set; }
@@ -5555,7 +5612,16 @@ private int _layer;
         public bool HasState(int layerIndex, string stateName) => false;
 
         /// <summary>Nombre de capa (v1: Base Layer en 0).</summary>
-        public string GetLayerName(int layerIndex) => layerIndex == 0 ? "Base Layer" : "";
+        public string GetLayerName(int layerIndex)
+        {
+            var meta = RuntimeBridge.AnimatorMetadata(EntityId);
+            if (meta is null)
+                return layerIndex == 0 ? "Base Layer" : "";
+            for (int i = 0; i < meta.Layers.Count; i++)
+                if (meta.Layers[i].Index == layerIndex)
+                    return meta.Layers[i].Name;
+            return "";
+        }
 
         private readonly System.Collections.Generic.Dictionary<AvatarIKGoal, Quaternion> _ikRotaciones = new();
         private readonly System.Collections.Generic.Dictionary<AvatarIKGoal, float> _ikPesosRotacion = new();
@@ -6160,8 +6226,14 @@ private int _layer;
 
         /// <summary>
         /// Información del estado actual. Durante una transición es el estado
-        /// de ORIGEN; sin transición, el estado en curso. La capa se ignora
-        /// en v1. Si el puente no responde, avisa y devuelve el valor vacío.
+        /// de ORIGEN; sin transición, el estado en curso. Si el puente no
+        /// responde, avisa y devuelve el valor vacío.
+        /// <para>
+        /// Deuda v1: las capas del controlador se aplanan en una sola máquina,
+        /// así que <paramref name="layerIndex"/> no selecciona otra máquina. El
+        /// layerIndex real de cada estado viaja en los callbacks y en
+        /// <see cref="GetBehaviours{T}(int, int)"/>.
+        /// </para>
         /// </summary>
         public AnimatorStateInfo GetCurrentAnimatorStateInfo(int layerIndex)
         {
@@ -6170,14 +6242,19 @@ private int _layer;
                 return default;
 
             if (EnTransicion(t.InTransition, t.FadeDuration) && origen.Length > 0)
-                return new AnimatorStateInfo(StringToHash(origen), Normalizar(t.FadeFromTime, t.FadeFromDuration));
-            return new AnimatorStateInfo(StringToHash(actual), Normalizar(t.StateTime, t.StateDuration));
+                return ConstruirEstado(origen, Normalizar(t.FadeFromTime, t.FadeFromDuration));
+            return ConstruirEstado(actual, Normalizar(t.StateTime, t.StateDuration));
         }
 
         /// <summary>
         /// Información del estado siguiente. Durante una transición es el
         /// estado de DESTINO; sin transición coincide con el estado actual.
-        /// La capa se ignora en v1.
+        /// <para>
+        /// Deuda v1: las capas del controlador se aplanan en una sola máquina,
+        /// así que <paramref name="layerIndex"/> no selecciona otra máquina. El
+        /// layerIndex real de cada estado viaja en los callbacks y en
+        /// <see cref="GetBehaviours{T}(int, int)"/>.
+        /// </para>
         /// </summary>
         public AnimatorStateInfo GetNextAnimatorStateInfo(int layerIndex)
         {
@@ -6185,7 +6262,33 @@ private int _layer;
                 || !LeerRelojes(nameof(GetNextAnimatorStateInfo), out var t))
                 return default;
 
-            return new AnimatorStateInfo(StringToHash(actual), Normalizar(t.StateTime, t.StateDuration));
+            return ConstruirEstado(actual, Normalizar(t.StateTime, t.StateDuration));
+        }
+
+        /// <summary>
+        /// Construye la información del estado indicado combinando el tiempo
+        /// normalizado con los metadatos del controlador (si los hay y el
+        /// estado aparece en ellos). Sin metadato se conserva el respaldo v1.
+        /// </summary>
+        private AnimatorStateInfo ConstruirEstado(string nombre, float normalizedTime)
+        {
+            var meta = RuntimeBridge.AnimatorMetadata(EntityId);
+            if (meta is not null)
+            {
+                for (int i = 0; i < meta.States.Count; i++)
+                {
+                    var estado = meta.States[i];
+                    if (estado.Name == nombre)
+                        return new AnimatorStateInfo(
+                            StringToHash(estado.FullPath),
+                            StringToHash(estado.ShortName),
+                            StringToHash(estado.Tag),
+                            normalizedTime,
+                            estado.Length,
+                            estado.Speed);
+                }
+            }
+            return new AnimatorStateInfo(StringToHash(nombre), normalizedTime);
         }
 
         /// <summary>
@@ -6260,6 +6363,9 @@ private int _layer;
         {
             get
             {
+                var meta = RuntimeBridge.AnimatorMetadata(EntityId);
+                if (meta is not null)
+                    return meta.Layers.Count > 0 ? meta.Layers.Count : 1;
                 int rc = RuntimeBridge.AnimatorHasController(EntityId);
                 if (rc < 0)
                 {
@@ -6360,27 +6466,64 @@ private int _layer;
     }
 
     /// <summary>
-    /// Información de un estado de la máquina de animación. Los estados del
-    /// controlador tienen nombre plano, así que <see cref="fullPathHash"/> es
-    /// el <see cref="Animator.StringToHash"/> del nombre. El valor por defecto
-    /// (todo a cero) indica que no hay información.
+    /// Información de un estado de la máquina de animación. <see cref="fullPathHash"/>
+    /// es el hash de la ruta completa (capa.sub.estado), como en Unity, y
+    /// <see cref="shortNameHash"/> el del nombre corto del estado. El valor por
+    /// defecto (todo a cero) indica que no hay información.
     /// </summary>
     public struct AnimatorStateInfo
     {
         internal AnimatorStateInfo(int fullPathHash, float normalizedTime)
+            : this(fullPathHash, fullPathHash, 0, normalizedTime, 0f, 1f)
         {
-            this.fullPathHash = fullPathHash;
-            this.normalizedTime = normalizedTime;
         }
 
-        /// <summary>Hash del nombre del estado.</summary>
+        internal AnimatorStateInfo(int fullPathHash, int shortNameHash, int tagHash, float normalizedTime, float length, float speed)
+        {
+            this.fullPathHash = fullPathHash;
+            this.shortNameHash = shortNameHash;
+            this.tagHash = tagHash;
+            this.normalizedTime = normalizedTime;
+            this.length = length;
+            this.speed = speed;
+        }
+
+        /// <summary>Hash de la ruta completa del estado (capa.sub.estado).</summary>
         public int fullPathHash { get; }
+
+        /// <summary>Hash del nombre corto del estado (sin capa ni sub-máquinas).</summary>
+        public int shortNameHash { get; }
+
+        /// <summary>Hash de la etiqueta del estado (0 si no tiene).</summary>
+        public int tagHash { get; }
 
         /// <summary>
         /// Tiempo del estado dividido por la duración de su clip (la parte
         /// entera cuenta los bucles). Con duración 0 o desconocida vale 0.
         /// </summary>
         public float normalizedTime { get; }
+
+        /// <summary>Duración del clip del estado, en segundos (0 si se desconoce).</summary>
+        public float length { get; }
+
+        /// <summary>Velocidad del estado (1 por defecto).</summary>
+        public float speed { get; }
+
+        /// <summary>
+        /// Si el estado corresponde al nombre indicado. Como en Unity se acepta
+        /// tanto el nombre corto como la ruta completa.
+        /// </summary>
+        public bool IsName(string name)
+        {
+            int hash = Animator.StringToHash(name);
+            return hash == shortNameHash || hash == fullPathHash;
+        }
+
+        /// <summary>
+        /// Si el estado lleva la etiqueta indicada. Como en Unity, la etiqueta
+        /// vacía casa con un estado sin etiqueta (tagHash 0).
+        /// </summary>
+        public bool IsTag(string tag) => Animator.StringToHash(tag) == tagHash;
     }
 
     /// <summary>

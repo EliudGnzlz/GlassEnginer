@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use glass_core::animator::{
     AnimatorController, BlendChild, BlendChild2D, BlendTree1D, BlendTree2D, Condition, ConditionOp,
-    ParamDef, ParamKind, StateDef, TransitionDef,
+    LayerDef, ParamDef, ParamKind, StateBehaviourDef, StateDef, StateMachineDef, TransitionDef,
 };
 use serde_yaml::Value;
 
@@ -10,6 +10,7 @@ use crate::documentos::{
     booleano, campo, entero_de, flotante, partir_documentos, referencia, texto_de, DocumentoUnity,
     RefUnity,
 };
+use crate::escenas::{guid_ref, valor_json, CLAVES_ESTANDAR};
 
 const MAX_BLEND_DEPTH: usize = 16;
 
@@ -93,6 +94,8 @@ struct Conversor<'a> {
     avisos: Vec<String>,
     avisos_vistos: HashSet<String>,
     resolver: &'a (dyn Fn(&str, i64) -> Option<String> + 'a),
+    /// guid de script convertido → nombre de clase (StateMachineBehaviours).
+    clase_de_script: &'a (dyn Fn(&str) -> Option<String> + 'a),
 }
 
 impl<'a> Conversor<'a> {
@@ -107,7 +110,73 @@ impl<'a> Conversor<'a> {
         }
     }
 
-    fn construir_estado(&mut self, sval: &Value, _id: i64, nombre: String) -> StateDef {
+    /// StateMachineBehaviours adjuntos (`m_StateMachineBehaviours` de un
+    /// AnimatorState o AnimatorStateMachine): referencias a documentos
+    /// MonoBehaviour (clase 114) del mismo controlador, cuyo `m_Script`
+    /// se resuelve a clase convertida y cuyos campos serializados viajan
+    /// como JSON (mismo sobre que ScriptableObject). Un script no
+    /// convertido se omite con aviso, nunca se inventa.
+    fn behaviours_de(&mut self, valor: &Value, dueno: &str) -> Vec<StateBehaviourDef> {
+        let mut out = Vec::new();
+        let Some(seq) = campo(valor, "m_StateMachineBehaviours").and_then(|v| v.as_sequence())
+        else {
+            return out;
+        };
+        for el in seq {
+            let Some(r) = referencia(el) else { continue };
+            if r.file_id == 0 {
+                continue;
+            }
+            let Some(bval) = self.valor(114, r.file_id) else {
+                self.avisar(format!(
+                    "{dueno}: StateMachineBehaviour {} no encontrado; omitido",
+                    r.file_id
+                ));
+                continue;
+            };
+            let Some(script_guid) = guid_ref(bval, "m_Script") else {
+                self.avisar(format!(
+                    "{dueno}: StateMachineBehaviour {} sin m_Script; omitido",
+                    r.file_id
+                ));
+                continue;
+            };
+            let Some(clase) = (self.clase_de_script)(&script_guid) else {
+                self.avisar(format!(
+                    "{dueno}: StateMachineBehaviour con script no convertido (guid {script_guid}); omitido"
+                ));
+                continue;
+            };
+            let mut fields = std::collections::BTreeMap::new();
+            if let Some(m) = bval.as_mapping() {
+                for (k, v) in m {
+                    let Some(k) = k.as_str() else { continue };
+                    if CLAVES_ESTANDAR.contains(&k) || k == "serializedVersion" {
+                        continue;
+                    }
+                    match valor_json(v) {
+                        Some(j) => {
+                            fields.insert(k.to_string(), j);
+                        }
+                        None => self.avisar(format!(
+                            "{dueno}: campo no convertible a JSON en {clase}: {k}"
+                        )),
+                    }
+                }
+            }
+            out.push(StateBehaviourDef { class: clase, fields });
+        }
+        out
+    }
+
+    fn construir_estado(
+        &mut self,
+        sval: &Value,
+        _id: i64,
+        nombre: String,
+        layer_index: usize,
+        full_path: String,
+    ) -> StateDef {
         let speed = flotante(sval, "m_Speed").unwrap_or(1.0);
 
         let mut clip = String::new();
@@ -167,6 +236,7 @@ impl<'a> Conversor<'a> {
             self.avisar(format!("Estado '{}': sin motion/clip", nombre));
         }
 
+        let behaviours = self.behaviours_de(sval, &format!("Estado '{nombre}'"));
         StateDef {
             name: nombre,
             clip,
@@ -176,6 +246,10 @@ impl<'a> Conversor<'a> {
             blend2d,
             root_motion: false,
             events: Vec::new(),
+            tag: texto_de(sval, "m_Tag").unwrap_or_default(),
+            layer_index,
+            full_path,
+            behaviours,
         }
     }
 
@@ -480,6 +554,22 @@ impl<'a> Conversor<'a> {
             .filter(|id| *id != 0);
         let mut first_state = None;
 
+        // Ruta Unity de esta máquina: capa + sub-máquinas (la raíz es la
+        // propia capa). Los behaviours de la máquina viajan con ella para
+        // OnStateMachineEnter/Exit.
+        let mut ruta_maquina = layer_name.to_string();
+        for sub in ruta_submaquinas.iter() {
+            ruta_maquina.push('.');
+            ruta_maquina.push_str(sub);
+        }
+        let behaviours_maquina =
+            self.behaviours_de(mval, &format!("Máquina '{ruta_maquina}'"));
+        reco.state_machines.push(StateMachineDef {
+            path: ruta_maquina.clone(),
+            layer_index: layer_idx,
+            behaviours: behaviours_maquina,
+        });
+
         if let Some(seq) = campo(mval, "m_ChildStates").and_then(|v| v.as_sequence()) {
             for child in seq {
                 let Some(r) = ref_de(child, "m_State") else {
@@ -513,7 +603,14 @@ impl<'a> Conversor<'a> {
                     &mut reco.nombres_usados,
                 );
 
-                let state_def = self.construir_estado(sval, r.file_id, final_name.clone());
+                let full_path = format!("{ruta_maquina}.{base}");
+                let state_def = self.construir_estado(
+                    sval,
+                    r.file_id,
+                    final_name.clone(),
+                    layer_idx,
+                    full_path,
+                );
                 reco.estado_nombre.insert(r.file_id, final_name.clone());
                 reco.estado_capa.insert(r.file_id, layer_idx);
                 reco.estado_ids.push(r.file_id);
@@ -719,6 +816,7 @@ struct Recolectado {
     estado_ids: Vec<i64>,
     estados: Vec<StateDef>,
     estados_por_capa: Vec<Vec<String>>,
+    state_machines: Vec<StateMachineDef>,
     nombres_usados: HashSet<String>,
     maquinas_visitadas: HashSet<i64>,
 }
@@ -732,6 +830,7 @@ impl Recolectado {
             estado_ids: Vec::new(),
             estados: Vec::new(),
             estados_por_capa: vec![Vec::new(); num_capas],
+            state_machines: Vec::new(),
             nombres_usados: HashSet::new(),
             maquinas_visitadas: HashSet::new(),
         }
@@ -741,15 +840,17 @@ impl Recolectado {
 pub fn convertir_controlador(
     texto: &str,
     resolver_clip: &dyn Fn(&str, i64) -> Option<String>,
+    clase_de_script: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(AnimatorController, Vec<String>), String> {
     let docs = partir_documentos(texto);
-    convertir_controlador_docs(&docs, resolver_clip)
+    convertir_controlador_docs(&docs, resolver_clip, clase_de_script)
 }
 
 /// Convierte un `.controller` ya parseado a documentos (YAML o binario).
 pub fn convertir_controlador_docs(
     docs: &[DocumentoUnity],
     resolver_clip: &dyn Fn(&str, i64) -> Option<String>,
+    clase_de_script: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(AnimatorController, Vec<String>), String> {
     let mut valores: HashMap<(i32, i64), &Value> = HashMap::new();
     for d in docs {
@@ -767,6 +868,7 @@ pub fn convertir_controlador_docs(
         avisos: Vec::new(),
         avisos_vistos: HashSet::new(),
         resolver: resolver_clip,
+        clase_de_script,
     };
 
     let mut parameters = Vec::new();
@@ -827,6 +929,7 @@ pub fn convertir_controlador_docs(
 
     let mut reco = Recolectado::new(capas.len());
     let mut layer_root_machine: Vec<Option<i64>> = vec![None; capas.len()];
+    let mut layers: Vec<LayerDef> = Vec::new();
 
     for (i, layer) in capas.iter().enumerate() {
         let layer_name = texto_de(layer, "m_Name")
@@ -839,6 +942,11 @@ pub fn convertir_controlador_docs(
                 layer_name
             ));
         }
+
+        layers.push(LayerDef {
+            name: layer_name.clone(),
+            index: i,
+        });
 
         let prefijo_capa = if i > 0 {
             Some(layer_name.clone())
@@ -967,6 +1075,8 @@ pub fn convertir_controlador_docs(
         states: reco.estados,
         transitions,
         default_state,
+        layers,
+        state_machines: reco.state_machines,
     };
 
     Ok((controlador, conv.avisos))
@@ -1034,14 +1144,20 @@ AnimatorStateMachine:
   m_EntryTransitions: []
   m_StateMachineTransitions: {}
   m_DefaultState: {fileID: 1102000001}
+  m_StateMachineBehaviours:
+  - {fileID: 1140000002}
 --- !u!1102 &1102000001
 AnimatorState:
   serializedVersion: 5
   m_Name: Idle
   m_Speed: 1
+  m_Tag: EnSuelo
   m_Transitions:
   - {fileID: 1101000001}
   - {fileID: 1101000002}
+  m_StateMachineBehaviours:
+  - {fileID: 1140000001}
+  - {fileID: 1140000003}
   m_Motion: {fileID: 7400000, guid: guid_idle, type: 2}
 --- !u!1102 &1102000002
 AnimatorState:
@@ -1142,7 +1258,33 @@ AnimatorStateTransition:
   m_TransitionOffset: 0
   m_ExitTime: 0
   m_HasExitTime: 0
+--- !u!114 &1140000001
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_Script: {fileID: 11500000, guid: guid_smb_idle, type: 3}
+  m_Name:
+  marca: 2.5
+  etiqueta: hola
+--- !u!114 &1140000002
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_Script: {fileID: 11500000, guid: guid_smb_maquina, type: 3}
+  m_Name:
+  nivel: 3
+--- !u!114 &1140000003
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_Script: {fileID: 11500000, guid: guid_no_convertido, type: 3}
+  m_Name:
 "#;
+
+    fn clase_prueba(guid: &str) -> Option<String> {
+        match guid {
+            "guid_smb_idle" => Some("IdleBehaviour".to_string()),
+            "guid_smb_maquina" => Some("MachineBehaviour".to_string()),
+            _ => None,
+        }
+    }
 
     fn resolver_prueba(guid: &str, _file_id: i64) -> Option<String> {
         match guid {
@@ -1156,7 +1298,7 @@ AnimatorStateTransition:
     #[test]
     fn convierte_controlador_sintetico() {
         let (ctrl, avisos) =
-            convertir_controlador(YAML_PRUEBA, &resolver_prueba).expect("controlador válido");
+            convertir_controlador(YAML_PRUEBA, &resolver_prueba, &clase_prueba).expect("controlador válido");
 
         assert_eq!(ctrl.parameters.len(), 3);
 
@@ -1225,12 +1367,43 @@ AnimatorStateTransition:
         assert!(avisos
             .iter()
             .any(|a| a.contains("Capa extra 'Extra' aplanada")));
+
+        // StateMachineBehaviours: adjunto al estado con campos, tag,
+        // capa y ruta completa; el de script no convertido se omite
+        // con aviso. La máquina raíz trae el suyo.
+        assert_eq!(idle.tag, "EnSuelo");
+        assert_eq!(idle.layer_index, 0);
+        assert_eq!(idle.full_path, "Base Layer.Idle");
+        assert_eq!(idle.behaviours.len(), 1);
+        assert_eq!(idle.behaviours[0].class, "IdleBehaviour");
+        assert_eq!(idle.behaviours[0].fields["marca"], serde_json::json!(2.5));
+        assert_eq!(
+            idle.behaviours[0].fields["etiqueta"],
+            serde_json::json!("hola")
+        );
+        assert!(avisos
+            .iter()
+            .any(|a| a.contains("script no convertido (guid guid_no_convertido)")));
+        assert_eq!(extra.layer_index, 1);
+        assert_eq!(extra.full_path, "Extra.Idle");
+        assert_eq!(ctrl.layers.len(), 2);
+        assert_eq!(ctrl.layers[0].name, "Base Layer");
+        assert_eq!(ctrl.layers[1].name, "Extra");
+        let raiz = ctrl
+            .state_machines
+            .iter()
+            .find(|m| m.path == "Base Layer")
+            .expect("máquina raíz");
+        assert_eq!(raiz.layer_index, 0);
+        assert_eq!(raiz.behaviours.len(), 1);
+        assert_eq!(raiz.behaviours[0].class, "MachineBehaviour");
+        assert_eq!(raiz.behaviours[0].fields["nivel"], serde_json::json!(3));
     }
 
     #[test]
     fn error_sin_documento_controlador() {
         let yaml = "%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: X\n";
-        let err = convertir_controlador(yaml, &resolver_prueba)
+        let err = convertir_controlador(yaml, &resolver_prueba, &clase_prueba)
             .expect_err("debe fallar sin AnimatorController");
         assert!(err.contains("AnimatorController"));
     }

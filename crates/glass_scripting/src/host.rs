@@ -397,6 +397,13 @@ type InitAnimatorVectorBridgeFn = unsafe extern "system" fn(
     *const c_void, // animator_get_vector
 );
 
+/// Puente StateMachineBehaviour: entrega a C# el lector de metadatos
+/// del controlador (`Animator.GetBehaviour(s)`, capas, estado).
+/// Export NUEVO y separado, como los demás.
+type InitAnimatorBehaviourBridgeFn = unsafe extern "system" fn(
+    *const c_void, // animator_state_machine_json
+);
+
 /// Puente de luces (bloque de luces): entrega a C# los callbacks para
 /// cambiar el color y la intensidad de la luz de una entidad
 /// (`Light.color`, `Light.intensity`). Export NUEVO y separado, como los
@@ -811,6 +818,9 @@ type LayoutDoradoProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// del bloque abiertos (grafo/arma SerializeReference, vector
 /// Animator, cursor). Solo responde con GLASS_ABIERTOS=1. Opcional.
 type AbiertosProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
+/// SmbProbeRun(búfer, capacidad) -> i32: JSON de la sonda E2E de
+/// StateMachineBehaviour. Solo responde con GLASS_SMB=1. Opcional.
+type SmbProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// InitCanvasPhaseBridge(): anuncio de handshake al inicializar —
 /// este motor llama a CanvasUpdatePhase cada frame pintado, así
 /// que el tick Play de la fachada deja de drenar (sin doble
@@ -864,6 +874,9 @@ type DispatchContactEventFn = unsafe extern "system" fn(
 type DispatchAnimEventFn = unsafe extern "system" fn(u64, *const std::ffi::c_char, f32, i32, *const std::ffi::c_char);
 /// Cambio de estado de la FSM: (entidad, nombre del estado, entró 1/0).
 type DispatchStateEventFn = unsafe extern "system" fn(u64, *const std::ffi::c_char, i32);
+/// Callback StateMachineBehaviour: (entidad, JSON del evento).
+type DispatchStateMachineBehaviourFn =
+    unsafe extern "system" fn(u64, *const std::ffi::c_char);
 /// LoadScriptAssembly(pathUtf8) -> i32; 0 = éxito.
 type LoadScriptAssemblyFn = unsafe extern "system" fn(*const c_char) -> i32;
 
@@ -1025,6 +1038,10 @@ pub struct ScriptHost {
     layout_dorado_probe_fn: Option<LayoutDoradoProbeFn>,
     /// Opcional (bloque abiertos): sonda E2E gated por entorno.
     abiertos_probe_fn: Option<AbiertosProbeFn>,
+    /// Opcional (StateMachineBehaviour): sonda E2E gated por entorno.
+    smb_probe_fn: Option<SmbProbeFn>,
+    /// Opcional: fachadas anteriores no exportan el despacho SMB.
+    state_machine_behaviour_fn: Option<DispatchStateMachineBehaviourFn>,
     contact_event_fn: Option<DispatchContactEventFn>,
     anim_event_fn: Option<DispatchAnimEventFn>,
     state_event_fn: Option<DispatchStateEventFn>,
@@ -1149,6 +1166,8 @@ impl ScriptHost {
             canvas_ddol_probe_fn: None,
             layout_dorado_probe_fn: None,
             abiertos_probe_fn: None,
+            smb_probe_fn: None,
+            state_machine_behaviour_fn: None,
             contact_event_fn: None,
             anim_event_fn: None,
             state_event_fn: None,
@@ -1717,6 +1736,27 @@ impl ScriptHost {
             log::warn!(
                 "Animator.SetVector/GetVector no estaran disponibles: el ensamblado managed \
                  no exporta InitAnimatorVectorBridge (¿GlassEngine.Core.dll desactualizado?)."
+            );
+        }
+
+        // Puente StateMachineBehaviour: opcional como los demás; sin
+        // export, GetBehaviour(s) devuelve null en la fachada.
+        if let Ok(init_behaviour_fn) = loader
+            .get_function_with_unmanaged_callers_only::<InitAnimatorBehaviourBridgeFn>(
+                bridge_type,
+                pdcstr!("InitAnimatorBehaviourBridge"),
+            )
+        {
+            log::info!("Vinculando callbacks Rust <-> C# Animator Behaviour FFI...");
+            unsafe {
+                init_behaviour_fn(
+                    crate::bindings::animator_state_machine_json as *const c_void,
+                );
+            }
+        } else {
+            log::warn!(
+                "Animator.GetBehaviour(s) no estara disponible: el ensamblado managed \
+                 no exporta InitAnimatorBehaviourBridge (¿GlassEngine.Core.dll desactualizado?)."
             );
         }
 
@@ -2481,6 +2521,20 @@ impl ScriptHost {
         }
         self.state_event_fn = state_event_fn.map(|f| *f);
 
+        // Callbacks StateMachineBehaviour: misma resolución tolerante.
+        let smb_fn = loader
+            .get_function_with_unmanaged_callers_only::<DispatchStateMachineBehaviourFn>(
+                bridge_type,
+                pdcstr!("DispatchStateMachineBehaviour"),
+            )
+            .ok();
+        if smb_fn.is_none() {
+            log::warn!(
+                "El ensamblado managed no exporta DispatchStateMachineBehaviour: los callbacks de estado no llegarán a los StateMachineBehaviours."
+            );
+        }
+        self.state_machine_behaviour_fn = smb_fn.map(|f| *f);
+
         // Ensamblado de scripts del proyecto: misma resolución
         // tolerante — una fachada antigua sin el export no impide
         // arrancar; solo se pierden los scripts del proyecto.
@@ -2839,6 +2893,13 @@ impl ScriptHost {
             .get_function_with_unmanaged_callers_only::<AbiertosProbeFn>(
                 bridge_type,
                 pdcstr!("AbiertosProbeRun"),
+            )
+            .ok()
+            .map(|f| *f);
+        self.smb_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<SmbProbeFn>(
+                bridge_type,
+                pdcstr!("SmbProbeRun"),
             )
             .ok()
             .map(|f| *f);
@@ -3392,6 +3453,46 @@ impl ScriptHost {
             }
             None => false,
         }
+    }
+
+    /// Entrega un callback StateMachineBehaviour (Enter/Update/Exit o
+    /// de máquina) a la fachada C#, que lo reparte a las instancias
+    /// adjuntas al estado/máquina. `controller` valida la caché de
+    /// instancias del registro C#. Devuelve false si el ensamblado no
+    /// exporta DispatchStateMachineBehaviour.
+    pub fn dispatch_state_machine_behaviour(
+        &self,
+        entity_id: u64,
+        controller: &str,
+        evento: &glass_core::animator::StateCallbackEvent,
+    ) -> bool {
+        let Some(f) = self.state_machine_behaviour_fn else {
+            return false;
+        };
+        let mut valor = match serde_json::to_value(evento) {
+            Ok(v) => v,
+            Err(e) => {
+                log::error!("StateMachineBehaviour: evento no serializable: {e}");
+                return false;
+            }
+        };
+        if let Some(obj) = valor.as_object_mut() {
+            obj.insert(
+                "controller".to_string(),
+                serde_json::Value::String(controller.to_string()),
+            );
+        }
+        let json = valor.to_string();
+        let json_c = std::ffi::CString::new(json).unwrap_or_default();
+        unsafe { f(entity_id, json_c.as_ptr()) };
+        true
+    }
+
+    /// JSON de la sonda E2E StateMachineBehaviour (valores medidos
+    /// en C#). `None` sin export o sin GLASS_SMB=1.
+    pub fn smb_probe(&mut self) -> Option<String> {
+        let f = self.smb_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 
     /// Entrega un evento de animación a los scripts de UNA entidad.

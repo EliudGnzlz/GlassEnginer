@@ -1903,6 +1903,30 @@ impl SceneBridge for EngineSceneBridge {
         self.controlador_animator(&controller).is_some()
     }
 
+    /// Metadatos StateMachineBehaviour del controlador (JSON): capas,
+    /// estados con tag/ruta/behaviours y máquinas, para el registro C#
+    /// de instancias (`Animator.GetBehaviour(s)`). La duración de cada
+    /// estado se deriva como en `animator_state_times`.
+    fn animator_state_machine_json(&self, entity_id: u64) -> Option<String> {
+        let (controller, params, model) = {
+            let state = self.scene_state.lock().ok()?;
+            let ent = state.get_entity(entity_id)?;
+            let animator = ent.animator.as_ref()?;
+            if animator.controller.is_empty() {
+                return None;
+            }
+            (
+                animator.controller.clone(),
+                animator.params.clone(),
+                ent.mesh.as_ref().map(|m| m.model.clone()).unwrap_or_default(),
+            )
+        };
+        let ctrl = self.controlador_animator(&controller)?;
+        Some(ctrl.state_machine_metadata_json(&controller, &|st| {
+            self.duracion_estado(&ctrl, &st.name, &params, &model)
+        }))
+    }
+
     /// `Animator.GetCurrentState` de C#: con controlador, el estado actual
     /// (vacío mientras no haya avanzado nunca); sin controlador, el clip.
     fn animator_current_state(&self, entity_id: u64) -> String {
@@ -3985,6 +4009,11 @@ impl SceneBridge for EngineSceneBridge {
 type SalidaAvanceAnimadores = (
     Vec<(u64, glass_core::animator::FiredAnimEvent)>,
     Vec<(u64, glass_core::animator::StateChangeEvent)>,
+    Vec<(
+        u64,
+        String,
+        glass_core::animator::StateCallbackEvent,
+    )>,
 );
 
 /// Mapas mutables que consume el pase previo de animadores:
@@ -4027,6 +4056,11 @@ fn avanzar_animadores_fsm(
     };
     let mut eventos_out: Vec<(u64, glass_core::animator::FiredAnimEvent)> = Vec::new();
     let mut cambios_out: Vec<(u64, glass_core::animator::StateChangeEvent)> = Vec::new();
+    let mut callbacks_out: Vec<(
+        u64,
+        String,
+        glass_core::animator::StateCallbackEvent,
+    )> = Vec::new();
     for ent in scene.entities.iter_mut() {
         let Some(anim) = ent.animator.as_mut() else {
             continue;
@@ -4066,6 +4100,9 @@ fn avanzar_animadores_fsm(
                 }
                 for cambio in &out.state_events {
                     cambios_out.push((ent.id, cambio.clone()));
+                }
+                for callback in &out.state_callbacks {
+                    callbacks_out.push((ent.id, name.clone(), callback.clone()));
                 }
                 est.pose.insert(
                     ent.id,
@@ -4171,7 +4208,7 @@ fn avanzar_animadores_fsm(
             }
         }
     }
-    (eventos_out, cambios_out)
+    (eventos_out, cambios_out, callbacks_out)
 }
 
 
@@ -15583,6 +15620,11 @@ for name in wanted {
         // de dibujo que consume las decisiones.
         let mut eventos_anim: Vec<(u64, glass_core::animator::FiredAnimEvent)> = Vec::new();
         let mut cambios_anim: Vec<(u64, glass_core::animator::StateChangeEvent)> = Vec::new();
+        let mut callbacks_anim: Vec<(
+            u64,
+            String,
+            glass_core::animator::StateCallbackEvent,
+        )> = Vec::new();
         if let Ok(mut scene) = self.scene_state.lock() {
             #[cfg(feature = "editor")]
             let raiz_proyecto_anim = self.raiz_proyecto_actual.as_deref();
@@ -15590,7 +15632,7 @@ for name in wanted {
             let raiz_proyecto_anim: Option<&std::path::Path> = None;
             let raices_anim =
                 raices_assets_busqueda(raiz_proyecto_anim, &self.scene_manager, &self.raiz_motor);
-            (eventos_anim, cambios_anim) = avanzar_animadores_fsm(
+            (eventos_anim, cambios_anim, callbacks_anim) = avanzar_animadores_fsm(
                 &mut EstadoAnimadores {
                     controllers: &mut self.animator_controllers,
                     pose: &mut self.anim_pose,
@@ -15616,6 +15658,12 @@ for name in wanted {
             glass_core::animator_stats::record_state_event(*entidad, cambio);
             self.script_host
                 .dispatch_state_event(*entidad, &cambio.state, cambio.entered);
+        }
+        // Callbacks StateMachineBehaviour del frame (Enter/Update/Exit
+        // y de máquina, en el orden que emite `advance`).
+        for (entidad, controlador, callback) in &callbacks_anim {
+            self.script_host
+                .dispatch_state_machine_behaviour(*entidad, controlador, callback);
         }
         // Fase Canvas general pre-render (puente Canvas/DDOL),
         // espejo de Canvas.willRenderCanvases + CanvasUpdateRegistry

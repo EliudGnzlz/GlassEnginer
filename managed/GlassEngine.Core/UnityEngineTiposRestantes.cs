@@ -133,18 +133,33 @@ namespace UnityEngine
     }
 
     /// <summary>
-    /// Comportamiento de estado del Animator, como en Unity.
-    /// Divergencia v1: los callbacks existen pero el motor aún no
-    /// los invoca (sin máquina de estados scriptable todavía).
+    /// Comportamiento de estado del Animator, como en Unity. El motor invoca
+    /// de verdad los callbacks de estado y de máquina: <see cref="OnStateEnter"/>
+    /// en el primer frame del estado, <see cref="OnStateUpdate"/> en cada frame
+    /// salvo el primero y el último, <see cref="OnStateExit"/> en el último
+    /// frame, y <see cref="OnStateMachineEnter"/> / <see cref="OnStateMachineExit"/>
+    /// al entrar y salir de la máquina.
+    /// <para>
+    /// Deuda v1: <see cref="OnStateMove"/> y <see cref="OnStateIK"/> están
+    /// declarados pero el motor no los invoca todavía; no hay fase de root
+    /// motion ni de IK que los sostenga.
+    /// </para>
     /// </summary>
     public class StateMachineBehaviour : ScriptableObject
     {
+        /// <summary>Primer frame del estado (el motor lo invoca).</summary>
         public virtual void OnStateEnter(Animator animator, AnimatorStateInfo stateInfo, int layerIndex) { }
+        /// <summary>Cada frame del estado salvo el primero y el último (el motor lo invoca).</summary>
         public virtual void OnStateUpdate(Animator animator, AnimatorStateInfo stateInfo, int layerIndex) { }
+        /// <summary>Último frame del estado (el motor lo invoca).</summary>
         public virtual void OnStateExit(Animator animator, AnimatorStateInfo stateInfo, int layerIndex) { }
+        /// <summary>Deuda v1: declarado sin invocar; el motor no tiene fase de root motion.</summary>
         public virtual void OnStateMove(Animator animator, AnimatorStateInfo stateInfo, int layerIndex) { }
+        /// <summary>Deuda v1: declarado sin invocar; el motor no tiene fase de IK.</summary>
         public virtual void OnStateIK(Animator animator, AnimatorStateInfo stateInfo, int layerIndex) { }
+        /// <summary>Al entrar en la máquina de estados (el motor lo invoca).</summary>
         public virtual void OnStateMachineEnter(Animator animator, int stateMachinePathHash) { }
+        /// <summary>Al salir de la máquina de estados (el motor lo invoca).</summary>
         public virtual void OnStateMachineExit(Animator animator, int stateMachinePathHash) { }
     }
 

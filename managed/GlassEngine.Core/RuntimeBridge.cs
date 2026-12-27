@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using System.Text.Json;
 using GlassEngine.Core.Interop;
 
 namespace GlassEngine.Core;
@@ -1620,6 +1621,8 @@ private static InputAxisCountDelegate? _inputAxisCount;
     private static AnimatorStateTimesDelegate? _animatorStateTimes;
     private static AnimatorHasControllerDelegate? _animatorHasController;
 
+    private static AnimatorStateMachineJsonDelegate? _animatorStateMachineJson;
+
     // Tamaño del StateTimes #[repr(C)] de Rust: 6 f32 + 1 i32.
     private const int AnimatorStateTimesBytes = 28;
 
@@ -1659,6 +1662,568 @@ private static InputAxisCountDelegate? _inputAxisCount;
             _animatorHasController = Marshal.GetDelegateForFunctionPointer<AnimatorHasControllerDelegate>(hasControllerFn);
 
         Log(2, "GlassEngine.Core AnimatorStateBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Conecta el puente de metadatos/despacho de StateMachineBehaviour.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "InitAnimatorBehaviourBridge")]
+    public static void InitAnimatorBehaviourBridge(IntPtr stateMachineJsonFn)
+    {
+        if (stateMachineJsonFn != IntPtr.Zero)
+            _animatorStateMachineJson = Marshal.GetDelegateForFunctionPointer<AnimatorStateMachineJsonDelegate>(stateMachineJsonFn);
+
+        Log(2, "GlassEngine.Core AnimatorBehaviourBridge inicializado exitosamente desde Rust.");
+    }
+
+    /// <summary>
+    /// Lee el JSON de metadatos del controlador para una entidad. Devuelve 0
+    /// con el JSON, -4 si el puente no está conectado o el código negativo
+    /// nativo tal cual. Con error, <paramref name="json"/> queda vacío.
+    /// </summary>
+    public static int AnimatorStateMachineJson(ulong entityId, out string json)
+    {
+        json = string.Empty;
+        if (_animatorStateMachineJson is null) return -4;
+
+        int necesario = _animatorStateMachineJson(entityId, IntPtr.Zero, 0);
+        if (necesario < 0) return necesario;
+        if (necesario == 0) return 0;
+
+        // copy_str_to_buf de Rust exige capacidad = bytes + 1 (terminador).
+        IntPtr buf = Marshal.AllocCoTaskMem(necesario + 1);
+        try
+        {
+            int escrito = _animatorStateMachineJson(entityId, buf, (nuint)(necesario + 1));
+            if (escrito < 0) return escrito;
+            if (escrito > necesario) escrito = necesario;
+            if (escrito == 0) return 0;
+
+            byte[] bytes = new byte[escrito];
+            Marshal.Copy(buf, bytes, 0, escrito);
+            json = System.Text.Encoding.UTF8.GetString(bytes);
+            return 0;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(buf);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Registro internal de StateMachineBehaviour (pieza A): metadatos del
+    // controlador, instancias por entidad y construcción desde el JSON nativo.
+    // ---------------------------------------------------------------------
+
+    /// <summary>Metadato de una capa del controlador.</summary>
+    internal sealed class SmbLayerMeta
+    {
+        public string Name { get; set; } = string.Empty;
+        public int Index { get; set; }
+    }
+
+    /// <summary>Metadato de un estado del controlador.</summary>
+    internal sealed class SmbStateMeta
+    {
+        public string Name { get; set; } = string.Empty;
+        public string FullPath { get; set; } = string.Empty;
+        public string ShortName { get; set; } = string.Empty;
+        public string Tag { get; set; } = string.Empty;
+        public int LayerIndex { get; set; }
+        public float Speed { get; set; }
+        public float Length { get; set; }
+    }
+
+    /// <summary>Metadato del controlador de un Animator.</summary>
+    internal sealed class SmbMetadata
+    {
+        public string Controller { get; set; } = string.Empty;
+        public List<SmbLayerMeta> Layers { get; set; } = new();
+        public List<SmbStateMeta> States { get; set; } = new();
+    }
+
+    /// <summary>Adjunto registrado de una instancia de StateMachineBehaviour.</summary>
+    private sealed class SmbAdjunto
+    {
+        public UnityEngine.StateMachineBehaviour Instancia = null!;
+        public int FullPathHash;
+        public int LayerIndex;
+        public bool EsDeMaquina;
+    }
+
+    /// <summary>Registro cacheado de una entidad para una generación de escena.</summary>
+    private sealed class SmbRegistroEntidad
+    {
+        public ulong Generacion;
+        public string Controller = string.Empty;
+        public List<SmbAdjunto> Adjuntos = new();
+    }
+
+    private static readonly Dictionary<ulong, SmbRegistroEntidad> _smbRegistros = new();
+    private static readonly HashSet<string> _smbClasesInvalidas = new();
+    private static readonly HashSet<string> _smbAvisosCampos = new();
+
+    /// <summary>True cuando Rust conectó el puente de metadatos SMB.</summary>
+    public static bool AnimatorStateMachineAvailable => _animatorStateMachineJson is not null;
+
+    private static string LeerStringSmb(JsonElement obj, string nombre)
+    {
+        if (obj.ValueKind == JsonValueKind.Object &&
+            obj.TryGetProperty(nombre, out JsonElement v) &&
+            v.ValueKind == JsonValueKind.String)
+            return v.GetString() ?? string.Empty;
+        return string.Empty;
+    }
+
+    private static int LeerIntSmb(JsonElement obj, string nombre, int porDefecto = 0)
+    {
+        if (obj.ValueKind == JsonValueKind.Object &&
+            obj.TryGetProperty(nombre, out JsonElement v) &&
+            v.ValueKind == JsonValueKind.Number &&
+            v.TryGetInt32(out int n))
+            return n;
+        return porDefecto;
+    }
+
+    private static float LeerFloatSmb(JsonElement obj, string nombre)
+    {
+        if (obj.ValueKind == JsonValueKind.Object &&
+            obj.TryGetProperty(nombre, out JsonElement v) &&
+            v.ValueKind == JsonValueKind.Number &&
+            v.TryGetDouble(out double d))
+            return (float)d;
+        return 0f;
+    }
+
+    private static SmbMetadata? ParsearMetadataSmb(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        if (!root.TryGetProperty("controller", out JsonElement ctrl) ||
+            ctrl.ValueKind != JsonValueKind.String)
+            return null;
+
+        var meta = new SmbMetadata { Controller = ctrl.GetString() ?? string.Empty };
+
+        if (root.TryGetProperty("layers", out JsonElement layers) &&
+            layers.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement l in layers.EnumerateArray())
+            {
+                meta.Layers.Add(new SmbLayerMeta
+                {
+                    Name = LeerStringSmb(l, "name"),
+                    Index = LeerIntSmb(l, "index"),
+                });
+            }
+        }
+
+        if (root.TryGetProperty("states", out JsonElement states) &&
+            states.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement s in states.EnumerateArray())
+            {
+                meta.States.Add(new SmbStateMeta
+                {
+                    Name = LeerStringSmb(s, "name"),
+                    FullPath = LeerStringSmb(s, "fullPath"),
+                    ShortName = LeerStringSmb(s, "shortName"),
+                    Tag = LeerStringSmb(s, "tag"),
+                    LayerIndex = LeerIntSmb(s, "layerIndex", -1),
+                    Speed = LeerFloatSmb(s, "speed"),
+                    Length = LeerFloatSmb(s, "length"),
+                });
+            }
+        }
+
+        return meta;
+    }
+
+    private static UnityEngine.StateMachineBehaviour? CrearBehaviourSmb(JsonElement beh, ulong entityId)
+    {
+        string clase = LeerStringSmb(beh, "class");
+        if (string.IsNullOrEmpty(clase))
+        {
+            if (_smbClasesInvalidas.Add("<vacía>"))
+                Log(4, "[SMB] Adjunto sin clase; se omite.");
+            return null;
+        }
+
+        Type? tipo = ResolveTypeForAsset(clase);
+        if (tipo is null || tipo.IsAbstract ||
+            !typeof(UnityEngine.StateMachineBehaviour).IsAssignableFrom(tipo))
+        {
+            if (_smbClasesInvalidas.Add(clase))
+                Log(4, $"[SMB] La clase '{clase}' no es un StateMachineBehaviour concreto; se omite.");
+            return null;
+        }
+
+        object? creado;
+        try
+        {
+            creado = Activator.CreateInstance(tipo);
+        }
+        catch (Exception ex)
+        {
+            if (_smbClasesInvalidas.Add(clase))
+                Log(4, $"[SMB] No se pudo crear '{clase}': {ex.Message}");
+            return null;
+        }
+
+        if (creado is not UnityEngine.StateMachineBehaviour instancia)
+        {
+            if (_smbClasesInvalidas.Add(clase))
+                Log(4, $"[SMB] '{clase}' no produjo un StateMachineBehaviour; se omite.");
+            return null;
+        }
+
+        if (beh.ValueKind == JsonValueKind.Object &&
+            beh.TryGetProperty("fields", out JsonElement fields) &&
+            fields.ValueKind == JsonValueKind.Object)
+        {
+            Action<string, string> warnOnce = (clave, mensaje) =>
+            {
+                string k = $"{entityId}|{clase}|{clave}";
+                if (_smbAvisosCampos.Add(k))
+                    Log(4, $"[SMB] {clase}: {clave}: {mensaje}");
+            };
+            try
+            {
+                GlassEngine.Core.Hosting.SerializedFields.Apply(instancia, fields, warnOnce);
+            }
+            catch (Exception ex)
+            {
+                string k = $"{entityId}|{clase}|<apply>";
+                if (_smbAvisosCampos.Add(k))
+                    Log(4, $"[SMB] Error aplicando fields a '{clase}': {ex.Message}");
+            }
+        }
+
+        return instancia;
+    }
+
+    private static void ReconstruirRegistroSmb(ulong entityId, JsonElement root, SmbMetadata meta)
+    {
+        var adjuntos = new List<SmbAdjunto>();
+
+        if (root.TryGetProperty("states", out JsonElement states) &&
+            states.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement st in states.EnumerateArray())
+            {
+                string fullPath = LeerStringSmb(st, "fullPath");
+                string name = LeerStringSmb(st, "name");
+                string ruta = string.IsNullOrEmpty(fullPath) ? name : fullPath;
+                int hash = UnityEngine.Animator.StringToHash(ruta);
+                int layerIndex = LeerIntSmb(st, "layerIndex", -1);
+
+                if (!st.TryGetProperty("behaviours", out JsonElement behs) ||
+                    behs.ValueKind != JsonValueKind.Array)
+                    continue;
+
+                foreach (JsonElement beh in behs.EnumerateArray())
+                {
+                    UnityEngine.StateMachineBehaviour? inst = CrearBehaviourSmb(beh, entityId);
+                    if (inst is null) continue;
+                    adjuntos.Add(new SmbAdjunto
+                    {
+                        Instancia = inst,
+                        FullPathHash = hash,
+                        LayerIndex = layerIndex,
+                        EsDeMaquina = false,
+                    });
+                }
+            }
+        }
+
+        if (root.TryGetProperty("stateMachines", out JsonElement sms) &&
+            sms.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement sm in sms.EnumerateArray())
+            {
+                string path = LeerStringSmb(sm, "path");
+                int hash = UnityEngine.Animator.StringToHash(path);
+                int layerIndex = LeerIntSmb(sm, "layerIndex", -1);
+
+                if (!sm.TryGetProperty("behaviours", out JsonElement behs) ||
+                    behs.ValueKind != JsonValueKind.Array)
+                    continue;
+
+                foreach (JsonElement beh in behs.EnumerateArray())
+                {
+                    UnityEngine.StateMachineBehaviour? inst = CrearBehaviourSmb(beh, entityId);
+                    if (inst is null) continue;
+                    adjuntos.Add(new SmbAdjunto
+                    {
+                        Instancia = inst,
+                        FullPathHash = hash,
+                        LayerIndex = layerIndex,
+                        EsDeMaquina = true,
+                    });
+                }
+            }
+        }
+
+        _smbRegistros[entityId] = new SmbRegistroEntidad
+        {
+            Generacion = _generacionActual,
+            Controller = meta.Controller,
+            Adjuntos = adjuntos,
+        };
+    }
+
+    private static SmbMetadata? CargarMetadataSmb(ulong entityId)
+    {
+        int rc = AnimatorStateMachineJson(entityId, out string json);
+        if (rc != 0 || string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            SmbMetadata? meta = ParsearMetadataSmb(doc.RootElement);
+            if (meta is null) return null;
+            ReconstruirRegistroSmb(entityId, doc.RootElement, meta);
+            return meta;
+        }
+        catch (JsonException ex)
+        {
+            Log(4, $"[SMB] JSON de metadatos inválido para entidad {entityId}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Devuelve los metadatos del controlador de la entidad, asegurando antes
+    /// el registro de instancias de StateMachineBehaviour.
+    /// </summary>
+    internal static SmbMetadata? AnimatorMetadata(ulong entityId)
+    {
+        int rc = AnimatorStateMachineJson(entityId, out string json);
+        if (rc != 0 || string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            SmbMetadata? meta = ParsearMetadataSmb(doc.RootElement);
+            if (meta is null) return null;
+
+            bool vigente = false;
+            if (_smbRegistros.TryGetValue(entityId, out SmbRegistroEntidad reg))
+                vigente = reg.Generacion == _generacionActual && reg.Controller == meta.Controller;
+            if (!vigente)
+                ReconstruirRegistroSmb(entityId, doc.RootElement, meta);
+            return meta;
+        }
+        catch (JsonException ex)
+        {
+            Log(4, $"[SMB] JSON de metadatos inválido para entidad {entityId}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Instancias registradas que coinciden con los filtros; null equivale a
+    /// sin filtro. El orden es el de registro.
+    /// </summary>
+    internal static List<UnityEngine.StateMachineBehaviour> StateMachineBehavioursDe(
+        ulong entityId, int? fullPathHash, int? layerIndex)
+    {
+        var resultado = new List<UnityEngine.StateMachineBehaviour>();
+        if (AnimatorMetadata(entityId) is null) return resultado;
+        if (!_smbRegistros.TryGetValue(entityId, out SmbRegistroEntidad reg))
+            return resultado;
+
+        foreach (SmbAdjunto a in reg.Adjuntos)
+        {
+            if (fullPathHash.HasValue && a.FullPathHash != fullPathHash.Value) continue;
+            if (layerIndex.HasValue && a.LayerIndex != layerIndex.Value) continue;
+            resultado.Add(a.Instancia);
+        }
+        return resultado;
+    }
+
+    // ---------------------------------------------------------------------
+    // Despacho nativo de eventos StateMachineBehaviour (pieza A).
+    // ---------------------------------------------------------------------
+
+    private static bool AsegurarRegistroDespachoSmb(ulong entityId, string controller)
+    {
+        bool vigente = false;
+        if (_smbRegistros.TryGetValue(entityId, out SmbRegistroEntidad reg))
+            vigente = reg.Generacion == _generacionActual && reg.Controller == controller;
+        if (vigente) return true;
+
+        return CargarMetadataSmb(entityId) is not null;
+    }
+
+    /// <summary>
+    /// Recibe un evento SMB serializado en JSON desde Rust y lo despacha a los
+    /// adjuntos registrados. Ninguna excepción cruza la frontera nativa.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "DispatchStateMachineBehaviour")]
+    public static void DispatchStateMachineBehaviour(ulong entityId, IntPtr jsonPtr)
+    {
+        try
+        {
+            if (jsonPtr == IntPtr.Zero)
+            {
+                Log(4, "[SMB] DispatchStateMachineBehaviour recibió puntero nulo.");
+                return;
+            }
+
+            string jsonEvento = Marshal.PtrToStringUTF8(jsonPtr) ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(jsonEvento))
+            {
+                Log(4, "[SMB] Evento SMB vacío.");
+                return;
+            }
+
+            JsonDocument doc;
+            try
+            {
+                doc = JsonDocument.Parse(jsonEvento);
+            }
+            catch (JsonException ex)
+            {
+                Log(4, $"[SMB] Evento SMB con JSON inválido: {ex.Message}");
+                return;
+            }
+
+            using (doc)
+            {
+                JsonElement ev = doc.RootElement;
+                if (ev.ValueKind != JsonValueKind.Object)
+                {
+                    Log(4, "[SMB] Evento SMB no es un objeto JSON.");
+                    return;
+                }
+
+                string kind = LeerStringSmb(ev, "kind");
+                string controller = LeerStringSmb(ev, "controller");
+
+                bool esEstado = kind == "enter" || kind == "update" || kind == "exit";
+                bool esMaquina = kind == "machine_enter" || kind == "machine_exit";
+                if (!esEstado && !esMaquina)
+                {
+                    Log(4, $"[SMB] kind desconocido: '{kind}'.");
+                    return;
+                }
+
+                if (!AsegurarRegistroDespachoSmb(entityId, controller))
+                {
+                    Log(4, $"[SMB] No se pudo asegurar el registro SMB de la entidad {entityId}.");
+                    return;
+                }
+
+                if (!_smbRegistros.TryGetValue(entityId, out SmbRegistroEntidad reg))
+                    return;
+
+                UnityEngine.GameObject go = UnityEngine.GameObject.GetOrCreateConNombreReal(entityId);
+                UnityEngine.Animator animator = go.GetComponent<UnityEngine.Animator>()
+                    ?? new UnityEngine.Animator { gameObject = go };
+
+                int layerIndex = LeerIntSmb(ev, "layer_index", -1);
+
+                if (esEstado)
+                {
+                    string state = LeerStringSmb(ev, "state");
+                    string fullPath = LeerStringSmb(ev, "full_path");
+                    if (string.IsNullOrEmpty(fullPath)) fullPath = state;
+                    string shortName = LeerStringSmb(ev, "short_name");
+                    if (string.IsNullOrEmpty(shortName)) shortName = state;
+                    string tag = LeerStringSmb(ev, "tag");
+
+                    int fullPathHash = UnityEngine.Animator.StringToHash(fullPath);
+                    int shortNameHash = UnityEngine.Animator.StringToHash(shortName);
+                    int tagHash = UnityEngine.Animator.StringToHash(tag);
+                    float normalizedTime = LeerFloatSmb(ev, "normalized_time");
+                    float length = LeerFloatSmb(ev, "length");
+                    float speed = LeerFloatSmb(ev, "speed");
+
+                    var stateInfo = new UnityEngine.AnimatorStateInfo(
+                        fullPathHash, shortNameHash, tagHash, normalizedTime, length, speed);
+
+                    foreach (SmbAdjunto adj in reg.Adjuntos)
+                    {
+                        if (adj.EsDeMaquina) continue;
+                        if (adj.FullPathHash != fullPathHash) continue;
+                        if (adj.LayerIndex != layerIndex) continue;
+
+                        try
+                        {
+                            if (kind == "enter")
+                                adj.Instancia.OnStateEnter(animator, stateInfo, layerIndex);
+                            else if (kind == "update")
+                                adj.Instancia.OnStateUpdate(animator, stateInfo, layerIndex);
+                            else
+                                adj.Instancia.OnStateExit(animator, stateInfo, layerIndex);
+                        }
+                        catch (Exception ex)
+                        {
+                            Log(4, $"[SMB] {adj.Instancia.GetType().Name} en '{kind}' lanzó: {ex}");
+                        }
+                    }
+                }
+                else
+                {
+                    string machinePath = LeerStringSmb(ev, "machine_path");
+                    int machineHash = UnityEngine.Animator.StringToHash(machinePath);
+
+                    foreach (SmbAdjunto adj in reg.Adjuntos)
+                    {
+                        if (!adj.EsDeMaquina) continue;
+                        if (adj.FullPathHash != machineHash) continue;
+                        if (adj.LayerIndex != layerIndex) continue;
+
+                        try
+                        {
+                            if (kind == "machine_enter")
+                                adj.Instancia.OnStateMachineEnter(animator, machineHash);
+                            else
+                                adj.Instancia.OnStateMachineExit(animator, machineHash);
+                        }
+                        catch (Exception ex)
+                        {
+                            Log(4, $"[SMB] {adj.Instancia.GetType().Name} en '{kind}' lanzó: {ex}");
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"[SMB] DispatchStateMachineBehaviour falló: {ex}");
+        }
+    }
+
+    /// <summary>
+    /// Export opcional de sonda SMB: ejecuta la sonda sobre la entidad indicada
+    /// por GLASS_SMB_ENTITY y devuelve su JSON; sin GLASS_SMB=1 devuelve -3.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "SmbProbeRun")]
+    public static int SmbProbeRun(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            if (Environment.GetEnvironmentVariable("GLASS_SMB") != "1")
+                return -3;
+
+            ulong entityId = 0;
+            string? textoEntidad = Environment.GetEnvironmentVariable("GLASS_SMB_ENTITY");
+            if (!string.IsNullOrWhiteSpace(textoEntidad))
+            {
+                string limpio = textoEntidad.Trim();
+                if (limpio.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                    ulong.TryParse(limpio.Substring(2), System.Globalization.NumberStyles.HexNumber, null, out entityId);
+                else
+                    ulong.TryParse(limpio, out entityId);
+            }
+
+            string json = Scripts.SondaSmbProbe.Ejecutar(entityId);
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"SmbProbeRun falló: {ex.Message}");
+            return -3;
+        }
     }
 
     /// <summary>
@@ -6294,6 +6859,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 instancia.Destruido = true;
             _instances.Clear();
             _indiceInstancias.Clear();
+            // Las instancias StateMachineBehaviour pertenecen al mismo
+            // ensamblado/generación: se reconstruyen al siguiente uso.
+            _smbRegistros.Clear();
         }
     }
 
@@ -7679,6 +8247,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             {
                 hostJugando.EnsureAwake();
             }
+        _smbRegistros.Clear();
+        _smbClasesInvalidas.Clear();
+        _smbAvisosCampos.Clear();
 
             instance.StartIfNeeded();
             instance.Update(deltaTime);

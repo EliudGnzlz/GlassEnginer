@@ -783,6 +783,10 @@ impl<'v> Importador<'v> {
                 .and_then(|lista| lista.iter().find(|(id, _)| *id == file_id))
                 .map(|(_, nombre)| nombre.to_string())
         };
+        // StateMachineBehaviours: guid de script → clase convertida
+        // (fase_scripts ya corrió y llenó `clases`).
+        let clases = &self.clases;
+        let clase = |g: &str| clases.get(g).cloned();
         for i in self.indices(Tipo::Controlador) {
             let e = &self.lectura.entradas[i];
             let (Some(ruta), Some(destino)) = (e.ruta.as_deref(), self.plan.get(&e.guid)) else {
@@ -795,7 +799,7 @@ impl<'v> Importador<'v> {
                     continue;
                 }
             };
-            match convertir_controlador_docs(&docs, &resolver) {
+            match convertir_controlador_docs(&docs, &resolver, &clase) {
                 Ok((controlador, avisos)) => match serde_json::to_string_pretty(&controlador) {
                     Ok(json) => {
                         self.salida

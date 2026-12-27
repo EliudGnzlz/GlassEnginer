@@ -22,7 +22,7 @@ namespace GlassEngine.Core.Scripts
             var anim = gameObject.AddComponent<Animator>();
             anim.SetTarget(AvatarTarget.Root, 0.5f);
             Resultado("Animator",
-                anim.GetBehaviours<StateMachineBehaviour>().Length == 0 &&
+                anim.GetBehaviours<StateMachineBehaviour>() == null &&
                 anim.GetLayerName(0) == "Base Layer" &&
                 anim.bodyPosition == transform.position,
                 $"capa={anim.GetLayerName(0)}");

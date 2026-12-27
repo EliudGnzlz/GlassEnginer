@@ -4320,6 +4320,18 @@ pub struct AnimatorData {
     /// un fundido (Fase 4).
     #[serde(skip)]
     pub fade_blend_times: std::collections::HashMap<String, f32>,
+    /// StateMachineBehaviours: estado que recibió OnStateEnter y aún
+    /// no OnStateExit (el actual). Lo mantiene `advance`.
+    #[serde(skip)]
+    pub smb_entered: Option<String>,
+    /// StateMachineBehaviours: estado saliente en fundido que aún no
+    /// recibió OnStateExit. Lo mantiene `advance`.
+    #[serde(skip)]
+    pub smb_exiting: Option<String>,
+    /// StateMachineBehaviours: paths de state machines con
+    /// OnStateMachineEnter emitido y sin OnStateMachineExit.
+    #[serde(skip)]
+    pub smb_machines: Vec<String>,
 }
 
 impl Default for AnimatorData {
@@ -4341,6 +4353,9 @@ impl Default for AnimatorData {
             pending_free_crossfade: None,
             blend_times: std::collections::HashMap::new(),
             fade_blend_times: std::collections::HashMap::new(),
+            smb_entered: None,
+            smb_exiting: None,
+            smb_machines: Vec::new(),
         }
     }
 }

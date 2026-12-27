@@ -83,7 +83,7 @@ fn es_joint(clase: i32) -> bool {
 }
 
 /// Claves estándar de un MonoBehaviour (no son campos del script).
-const CLAVES_ESTANDAR: [&str; 10] = [
+pub(crate) const CLAVES_ESTANDAR: [&str; 10] = [
     "m_ObjectHideFlags",
     "m_CorrespondingSourceObject",
     "m_PrefabInstance",
@@ -211,7 +211,7 @@ fn id_ref(v: &Value, clave: &str) -> i64 {
     campo(v, clave).and_then(referencia).map_or(0, |r| r.file_id)
 }
 
-fn guid_ref(v: &Value, clave: &str) -> Option<String> {
+pub(crate) fn guid_ref(v: &Value, clave: &str) -> Option<String> {
     campo(v, clave).and_then(referencia).and_then(|r| r.guid)
 }
 
@@ -438,7 +438,7 @@ pub(crate) fn convertir_scriptableobject_docs(
 /// cualquier otro tipo la rechaza con aviso. Una referencia nula
 /// (`fileID: 0`) viaja como null. Devuelve `None` solo si el valor no
 /// es convertible a JSON (p. ej. una clave de mapping no textual).
-fn valor_json(v: &Value) -> Option<serde_json::Value> {
+pub(crate) fn valor_json(v: &Value) -> Option<serde_json::Value> {
     match v {
         Value::Null => Some(serde_json::Value::Null),
         Value::Bool(b) => Some(serde_json::Value::Bool(*b)),

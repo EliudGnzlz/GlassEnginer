@@ -249,6 +249,14 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Metadatos StateMachineBehaviour del controlador de la entidad
+    /// como JSON (capas, estados con tag/ruta/behaviours y máquinas):
+    /// lo consume el registro C# de instancias y GetBehaviour(s).
+    /// `None` si no hay entidad, Animator o controlador que cargue.
+    fn animator_state_machine_json(&self, _entity_id: u64) -> Option<String> {
+        None
+    }
+
     /// Color de la luz de la entidad (bloque de luces): muta
     /// `light.color` del componente. El motor ya lee
     /// `light.color * light.intensity` cada frame, así que basta con
@@ -1674,6 +1682,15 @@ pub(crate) fn animator_has_controller(entity_id: u64) -> bool {
         cell.animator_has_controller(entity_id)
     } else {
         false
+    }
+}
+
+/// Metadatos StateMachineBehaviour (JSON) a través del puente activo.
+pub(crate) fn animator_state_machine_json(entity_id: u64) -> Option<String> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.animator_state_machine_json(entity_id)
+    } else {
+        None
     }
 }
 

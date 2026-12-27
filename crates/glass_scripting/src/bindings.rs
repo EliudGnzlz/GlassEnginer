@@ -1547,6 +1547,30 @@ pub unsafe extern "C" fn animator_state_times(entity_id: u64, out: *mut StateTim
     }
 }
 
+/// Metadatos StateMachineBehaviour del controlador como JSON UTF-8,
+/// con el protocolo de dos llamadas de `copy_str_to_buf` (capacidad 0
+/// devuelve los bytes necesarios). Devuelve
+/// `BRIDGE_ERR_NOT_FOUND` si no hay entidad, Animator o controlador.
+///
+/// # Safety
+/// `buf` debe ser null (consulta de tamaño, con `cap = 0`) o apuntar a
+/// memoria válida y escribible para `cap` bytes. La función comprueba
+/// el null con capacidad distinta de 0.
+#[no_mangle]
+pub unsafe extern "C" fn animator_state_machine_json(
+    entity_id: u64,
+    buf: *mut c_char,
+    cap: usize,
+) -> i32 {
+    if buf.is_null() && cap > 0 {
+        return BRIDGE_ERR_NULL_PTR;
+    }
+    let Some(json) = crate::bridge::animator_state_machine_json(entity_id) else {
+        return BRIDGE_ERR_NOT_FOUND;
+    };
+    unsafe { copy_str_to_buf(&json, buf, cap) }
+}
+
 /// 1 si la entidad tiene un controlador que carga, 0 si no lo tiene o no
 /// tiene Animator (indistinguible por diseño).
 #[no_mangle]

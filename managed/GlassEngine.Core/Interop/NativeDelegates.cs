@@ -92,6 +92,10 @@ public delegate void ApplicationSetTargetFrameRateDelegate(int value);
 public delegate void ApplicationRequestQuitDelegate();
 
 // ---------------------------------------------------------------------------
+// Puente de metadatos SMB (InitAnimatorBehaviourBridge).
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int AnimatorStateMachineJsonDelegate(ulong entityId, IntPtr buf, nuint cap);
+
 // LightProbes (UnityEngine.LightProbes, PS-5): registro real de probes del
 // motor. El registro está vacío por construcción: el motor no tiene tipo de
 // probe ni datos de probe en su formato de escena.
