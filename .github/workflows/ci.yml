@@ -4,10 +4,10 @@ on:
   push:
   pull_request:
 
-# Los warnings de rustc son error en build y tests (Fase 0). Los lints de
-# Clippy se limpiaron el 2026-12-01 (23 sitios en todo el workspace:
-# `cargo clippy --workspace --all-targets` con RUSTFLAGS="-D warnings"
-# sale en 0); su paso abajo sigue como informativo por ahora.
+# Los warnings de rustc son error en build y tests (Fase 0). Clippy
+# también bloquea: se limpió a cero en todo el workspace el
+# 2026-12-27 (`cargo clippy --workspace --all-targets` con
+# RUSTFLAGS="-D warnings" sale en 0, editor y juego puro).
 env:
   RUSTFLAGS: "-D warnings"
 
@@ -55,8 +55,7 @@ jobs:
       - name: Build del workspace (editor)
         run: cargo build --workspace --locked
 
-      - name: Clippy (informativo, aún no bloqueante)
-        continue-on-error: true
+      - name: Clippy (bloqueante, cero avisos)
         run: cargo clippy --workspace --all-targets --locked
 
       - name: Build del juego puro (sin editor)

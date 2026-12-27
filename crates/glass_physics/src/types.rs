@@ -215,6 +215,92 @@ pub fn offset_escalado(offset: [f32; 3], world_scale: [f32; 3]) -> [f32; 3] {
 pub type BodyHandle = u64;
 pub type ColliderHandle = u64;
 
+/// Configuración de grupos y sensor de un collider (Fase 1): capa propia
+/// (0..31), máscara de capas con las que interactúa y si es trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColliderConfig {
+    pub layer: u8,
+    pub mask: u32,
+    pub is_trigger: bool,
+}
+
+impl Default for ColliderConfig {
+    fn default() -> Self {
+        Self {
+            layer: 0,
+            mask: u32::MAX,
+            is_trigger: false,
+        }
+    }
+}
+
+/// Tipo de evento de contacto/intersección entre dos entidades.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContactKind {
+    /// El par entró en contacto o intersección.
+    Enter,
+    /// El par dejó de estar en contacto o intersección.
+    Exit,
+}
+
+/// Máximo de puntos individuales por evento de contacto (contrato
+/// FFI compartido con la fachada C#).
+pub const MAX_PUNTOS_CONTACTO: usize = 8;
+
+/// Punto individual de un manifold de contacto: lo que Unity expone
+/// en `Collision.contacts[]`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub struct ContactPointInfo {
+    /// Posición en mundo (sobre collider1 del par de Rapier).
+    pub point: [f32; 3],
+    /// Normal del manifold al que pertenece el punto, con el mismo
+    /// signo que la normal agregada de `ContactInfo`.
+    pub normal: [f32; 3],
+    /// `dist` de Rapier: positivo si hay hueco, negativo si penetra
+    /// (la misma convención que `ContactPoint.separation` de Unity).
+    pub separation: f32,
+    /// Impulso normal del solver en este punto. En el Enter el solver
+    /// aún no lo ha escrito y puede valer 0; el impulso agregado de
+    /// `ContactInfo` conserva su estimación de respaldo.
+    pub impulse: f32,
+}
+
+/// Evento de contacto entre dos entidades, generado por el mundo físico
+/// desde los CollisionEvent de Rapier. El par va ordenado (a < b); Stay no
+/// es un evento: se deriva comparando `contact_pairs()` entre frames.
+/// Datos del impacto (solo en Started no-trigger).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub struct ContactInfo {
+    /// Punto de contacto medio, en coordenadas de mundo.
+    pub point: [f32; 3],
+    /// Normal del manifold, en coordenadas de mundo.
+    pub normal: [f32; 3],
+    /// Máximo impulso normal entre los puntos del manifold.
+    pub impulse: f32,
+    /// Velocidad lineal de `a` menos la de `b`.
+    pub relative_velocity: [f32; 3],
+    /// Puntos individuales de todos los manifolds del par; solo son
+    /// válidos los `point_count` primeros.
+    pub points: [ContactPointInfo; MAX_PUNTOS_CONTACTO],
+    /// Cuántos puntos de `points` son válidos (0..=MAX_PUNTOS_CONTACTO).
+    pub point_count: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ContactEvent {
+    /// Entidad menor del par.
+    pub a: u64,
+    /// Entidad mayor del par.
+    pub b: u64,
+    pub kind: ContactKind,
+    /// true si alguno de los colliders del par es sensor (trigger).
+    pub is_trigger: bool,
+    /// Substep del mundo en el que ocurrió.
+    pub step: u64,
+    /// Datos del impacto; None en Stopped, triggers o sin manifold con puntos.
+    pub contact: Option<ContactInfo>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,90 +463,4 @@ mod tests {
             ColliderShape::Ball { radius: 1.0 }
         );
     }
-}
-
-/// Configuración de grupos y sensor de un collider (Fase 1): capa propia
-/// (0..31), máscara de capas con las que interactúa y si es trigger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ColliderConfig {
-    pub layer: u8,
-    pub mask: u32,
-    pub is_trigger: bool,
-}
-
-impl Default for ColliderConfig {
-    fn default() -> Self {
-        Self {
-            layer: 0,
-            mask: u32::MAX,
-            is_trigger: false,
-        }
-    }
-}
-
-/// Tipo de evento de contacto/intersección entre dos entidades.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ContactKind {
-    /// El par entró en contacto o intersección.
-    Enter,
-    /// El par dejó de estar en contacto o intersección.
-    Exit,
-}
-
-/// Máximo de puntos individuales por evento de contacto (contrato
-/// FFI compartido con la fachada C#).
-pub const MAX_PUNTOS_CONTACTO: usize = 8;
-
-/// Punto individual de un manifold de contacto: lo que Unity expone
-/// en `Collision.contacts[]`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-pub struct ContactPointInfo {
-    /// Posición en mundo (sobre collider1 del par de Rapier).
-    pub point: [f32; 3],
-    /// Normal del manifold al que pertenece el punto, con el mismo
-    /// signo que la normal agregada de `ContactInfo`.
-    pub normal: [f32; 3],
-    /// `dist` de Rapier: positivo si hay hueco, negativo si penetra
-    /// (la misma convención que `ContactPoint.separation` de Unity).
-    pub separation: f32,
-    /// Impulso normal del solver en este punto. En el Enter el solver
-    /// aún no lo ha escrito y puede valer 0; el impulso agregado de
-    /// `ContactInfo` conserva su estimación de respaldo.
-    pub impulse: f32,
-}
-
-/// Evento de contacto entre dos entidades, generado por el mundo físico
-/// desde los CollisionEvent de Rapier. El par va ordenado (a < b); Stay no
-/// es un evento: se deriva comparando `contact_pairs()` entre frames.
-/// Datos del impacto (solo en Started no-trigger).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-pub struct ContactInfo {
-    /// Punto de contacto medio, en coordenadas de mundo.
-    pub point: [f32; 3],
-    /// Normal del manifold, en coordenadas de mundo.
-    pub normal: [f32; 3],
-    /// Máximo impulso normal entre los puntos del manifold.
-    pub impulse: f32,
-    /// Velocidad lineal de `a` menos la de `b`.
-    pub relative_velocity: [f32; 3],
-    /// Puntos individuales de todos los manifolds del par; solo son
-    /// válidos los `point_count` primeros.
-    pub points: [ContactPointInfo; MAX_PUNTOS_CONTACTO],
-    /// Cuántos puntos de `points` son válidos (0..=MAX_PUNTOS_CONTACTO).
-    pub point_count: u8,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct ContactEvent {
-    /// Entidad menor del par.
-    pub a: u64,
-    /// Entidad mayor del par.
-    pub b: u64,
-    pub kind: ContactKind,
-    /// true si alguno de los colliders del par es sensor (trigger).
-    pub is_trigger: bool,
-    /// Substep del mundo en el que ocurrió.
-    pub step: u64,
-    /// Datos del impacto; None en Stopped, triggers o sin manifold con puntos.
-    pub contact: Option<ContactInfo>,
 }
