@@ -247,6 +247,9 @@ impl MeshBridge for EngineMeshBridge {
 /// Slots monotonicos: un slot liberado no se reutiliza nunca, asi que
 /// la generacion es siempre 1 y un handle liberado queda obsoleto para
 /// siempre.
+type MapaColoresPropertyBlock =
+    Arc<Mutex<std::collections::HashMap<(u64, i32), [f32; 4]>>>;
+
 struct EngineMaterialBridge {
     scene_state: Arc<Mutex<SceneState>>,
     asset_cache: Arc<RwLock<AssetCache>>,
@@ -257,7 +260,7 @@ struct EngineMaterialBridge {
     render_shared_overrides: Arc<Mutex<std::collections::HashMap<(u64, u32), String>>>,
     /// Colores MaterialPropertyBlock por (entidad, indice de material);
     /// -1 = todo el renderer. Compartido con la app para el dibujo.
-    property_block_colors: Arc<Mutex<std::collections::HashMap<(u64, i32), [f32; 4]>>>,
+    property_block_colors: MapaColoresPropertyBlock,
     handles: Mutex<std::collections::HashMap<u32, EntradaHandle>>,
     next_slot: Mutex<u32>,
     last_error: Mutex<String>,
@@ -5115,7 +5118,7 @@ struct GlassEngineApp {
     pub render_shared_overrides: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(u64, u32), String>>>,
     /// Colores MaterialPropertyBlock por (entidad, indice); -1 = todo
     /// el renderer. Compartido con `EngineMaterialBridge`.
-    pub property_block_colors: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(u64, i32), [f32; 4]>>>,
+    pub property_block_colors: MapaColoresPropertyBlock,
     /// Colores por vértice de runtime (Mesh.colors32), compartido con
     /// `EngineMeshBridge`; `colores_vertice_construidos` recuerda la
     /// versión ya subida a GPU por clave.
