@@ -41,6 +41,39 @@ public static class SondaDomainReload
     /// sobrevivir al reset (no es IList ni IDictionary).</summary>
     public static readonly HashSet<int> SoloLecturaSet = new() { 7 };
 
+    /// <summary>Objeto de usuario anidado (.149): mutar su interior
+    /// en Play no debe sobrevivir al reset ni contaminar el
+    /// snapshot. Con clon superficial sobrevivía.</summary>
+    public sealed class NodoSonda
+    {
+        public int Valor;
+        public List<int> Hijos = new();
+        public NodoSonda? Siguiente;
+    }
+
+    public static NodoSonda Nodo = new() { Valor = 3, Hijos = { 1 } };
+    public static List<NodoSonda> Nodos = new() { new() { Valor = 4 } };
+    public static Dictionary<string, NodoSonda> Mapa =
+        new() { ["a"] = new() { Valor = 5 } };
+    public static NodoSonda[] Arreglo = { new() { Valor = 6 } };
+    public static readonly List<NodoSonda> SoloLecturaNodos =
+        new() { new() { Valor = 7 } };
+    public static readonly NodoSonda SoloLecturaNodo =
+        new() { Valor = 8, Hijos = { 2 } };
+    public static NodoSonda CompartidoA = new() { Valor = 9 };
+    /// <summary>Misma instancia que CompartidoA al nacer: tras el
+    /// reset deben seguir compartiendo instancia (como en un
+    /// dominio fresco, donde el inicializador corre otra vez).</summary>
+    public static NodoSonda CompartidoB = CompartidoA;
+    public static NodoSonda Ciclico = CrearCiclico();
+
+    private static NodoSonda CrearCiclico()
+    {
+        var n = new NodoSonda { Valor = 10 };
+        n.Siguiente = n;
+        return n;
+    }
+
     /// <summary>Evento estático propio: las suscripciones del Play
     /// anterior no sobreviven al reset.</summary>
     public static event Action? AlAlgo;
@@ -65,6 +98,16 @@ public static class SondaDomainReload
         Lista.Add(2);
         SoloLecturaArray[0] = 99;
         SoloLecturaSet.Add(8);
+        Nodo.Valor = 99;
+        Nodo.Hijos.Add(99);
+        Nodos[0].Valor = 99;
+        Mapa["a"].Valor = 99;
+        Arreglo[0].Valor = 99;
+        SoloLecturaNodos[0].Valor = 99;
+        SoloLecturaNodo.Valor = 99;
+        SoloLecturaNodo.Hijos.Add(99);
+        CompartidoA.Valor = 99;
+        Ciclico.Valor = 99;
         AlAlgo += HandlerPropio;
         UnityEngine.SceneManagement.SceneManager.sceneLoaded += HandlerEscena;
     }

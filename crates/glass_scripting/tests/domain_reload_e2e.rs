@@ -135,6 +135,29 @@ fn e2e_domain_reload_contador_a_cero_y_handler_no_duplica() {
         "snapshot de iniciales aplicado (mecanismo real, el cctor no se re-invoca en .NET Core): {v}"
     );
 
+    // .149 clones profundos: mutar el interior de objetos anidados
+    // en Play no sobrevive al reset ni contamina el snapshot.
+    for (clave, esperado) in [
+        ("nodo_valor_despues", 3),
+        ("nodo_hijos_despues", 1),
+        ("nodos_valor_despues", 4),
+        ("mapa_valor_despues", 5),
+        ("arreglo_valor_despues", 6),
+        ("readonly_nodos_valor_despues", 7),
+        ("readonly_nodo_valor_despues", 8),
+        ("readonly_nodo_hijos_despues", 1),
+        ("compartido_valor_despues", 9),
+        ("compartidos_misma_instancia_despues", 1),
+        ("ciclico_valor_despues", 10),
+        ("ciclico_autorreferencia_despues", 1),
+    ] {
+        assert_eq!(
+            conteo(&v, clave),
+            esperado,
+            "clon profundo {clave}: {v}"
+        );
+    }
+
     // Play 2: el mismo Awake no duplica el handler.
     assert_eq!(
         conteo(&v, "handlers_escena_play2"),

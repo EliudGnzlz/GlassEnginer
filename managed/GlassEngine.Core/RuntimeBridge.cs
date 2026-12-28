@@ -8364,6 +8364,34 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             int eventoVacioDespues =
                 GlassEngine.Core.Scripts.SondaDomainReload.EventoPropioVacio ? 1 : 0;
             int handlersTrasReset = HandlersEscena() - baseEscena;
+            // .149: interiores anidados tras el reset, medidos antes
+            // de que Play 2 vuelva a mutarlos.
+            int nodoValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodo.Valor;
+            int nodoHijosDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodo.Hijos.Count;
+            int nodosValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodos[0].Valor;
+            int mapaValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Mapa["a"].Valor;
+            int arregloValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Arreglo[0].Valor;
+            int readonlyNodosValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.SoloLecturaNodos[0].Valor;
+            int readonlyNodoValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.SoloLecturaNodo.Valor;
+            int readonlyNodoHijosDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.SoloLecturaNodo.Hijos.Count;
+            int compartidoValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.CompartidoA.Valor;
+            int compartidosMismaInstancia = ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload.CompartidoA,
+                GlassEngine.Core.Scripts.SondaDomainReload.CompartidoB) ? 1 : 0;
+            int ciclicoValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Ciclico.Valor;
+            int ciclicoAutorreferencia = ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload.Ciclico,
+                GlassEngine.Core.Scripts.SondaDomainReload.Ciclico.Siguiente) ? 1 : 0;
 
             // Play 2: mismo Awake; el handler debe existir una vez.
             GlassEngine.Core.Scripts.SondaDomainReload.SimularPlay();
@@ -8390,6 +8418,18 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["handlers_escena_tras_reset"] = handlersTrasReset,
                     ["handlers_escena_play2"] = handlersPlay2,
                     ["suscriptores_limpiados"] = limpiados,
+                    ["nodo_valor_despues"] = nodoValorDespues,
+                    ["nodo_hijos_despues"] = nodoHijosDespues,
+                    ["nodos_valor_despues"] = nodosValorDespues,
+                    ["mapa_valor_despues"] = mapaValorDespues,
+                    ["arreglo_valor_despues"] = arregloValorDespues,
+                    ["readonly_nodos_valor_despues"] = readonlyNodosValorDespues,
+                    ["readonly_nodo_valor_despues"] = readonlyNodoValorDespues,
+                    ["readonly_nodo_hijos_despues"] = readonlyNodoHijosDespues,
+                    ["compartido_valor_despues"] = compartidoValorDespues,
+                    ["compartidos_misma_instancia_despues"] = compartidosMismaInstancia,
+                    ["ciclico_valor_despues"] = ciclicoValorDespues,
+                    ["ciclico_autorreferencia_despues"] = ciclicoAutorreferencia,
                     ["campos"] = r.Campos,
                     ["snapshots"] = r.Snapshots,
                     ["fallos"] = r.Fallos,
