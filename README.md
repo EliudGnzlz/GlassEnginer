@@ -6,16 +6,16 @@ Está pensado para flujos procedurales: generar y borrar grandes cantidades de o
 
 Es open source: núcleo en Rust con render Vulkan 1.3, scripting en C# y un MCP nativo como vía principal de trabajo con IA.
 
-Versión actual: **0.10.25.147-beta**.
+Versión actual: **0.10.25.148-beta**.
 
 ## Descargar el Launcher
 
 El Launcher es la puerta de entrada al motor: estilo Hub antiguo de Unity (tema claro), con los proyectos en cuadrícula de tarjetas. Funciona **siempre offline**; internet solo se usa para descargar el motor y sus actualizaciones, y para la comunidad.
 
-- **Última versión:** [GlassEnginer v0.10.25.147-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.147-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.146-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.146-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
+- **Última versión:** [GlassEnginer v0.10.25.148-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.148-beta) (beta; Hub 0.3.2), marcada como Latest en GitHub, donde se conservan solo la última release y la anterior ([v0.10.25.147-beta](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/v0.10.25.147-beta)). El Hub tiene además su propia release, [hub-v0.3.2](https://github.com/EliudGnzlz/GlassEnginer/releases/tag/hub-v0.3.2): es el camino por el que un Hub ya instalado recibe las mejoras del propio Hub.
 - **Windows x64:** el instalador `.exe` de la release — instala el Hub y siembra el motor incluido.
-- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.147-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
-- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.147-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.147-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
+- **Linux x64:** la AppImage portable del Hub, o el paquete `GlassEnginer-Launcher-0.10.25.148-beta-linux-x64.zip` (ese zip es el que usa la actualización desde el propio Hub).
+- **El motor por separado:** los paquetes `GlassEnginer-Engine-0.10.25.148-beta-windows-x64.zip` y `GlassEnginer-Engine-0.10.25.148-beta-linux-x64.zip` son el motor gestionado (el editor `glass_app`, los scripts C# y los assets): los descarga e instala el Hub al actualizar el motor; bajarlos a mano solo hace falta para una instalación manual.
 - Junto a los paquetes se publica `checksums.txt` con sus **SHA-256**: el propio Hub comprueba las versiones nuevas contra estos Releases y **solo instala si el hash coincide**.
 - Requisitos: un driver con Vulkan 1.3; el runtime de .NET 8 que necesitan los scripts C# lo comprueba el propio Hub y avisa si falta.
 
@@ -42,6 +42,7 @@ Sistemas implementados hoy, verificados en el código:
 
 ### Compatibilidad Unity / NeoFPS
 
+- Lote versión real desde tag/build (0.10.25.148): `ENGINE_VERSION` deja de ser la constante congelada 0.10.18.1-beta que sellaba `project.glass`; `build.rs` la resuelve de la inyección de Release desde el tag (familia engine), del último tag `v*` en git (local/Hub) o del respaldo declarado `0.0.0-dev` solo en debug sin identidad — una build release sin tag no compila y la inyección vacía/inválida/centinela tampoco, así el centinela jamás llega a una release. La build dev sin tag no rechaza complementos por `min_engine` (editor dev tipo Unity); el chequeo contra versiones reales no cambia. Peces DeepSeek NO APTO corregido de raíz + Gemini APTO, reauditoría única ambas APTO; CI rama 52398541377 success. Deuda declarada: puerta física FiringRange Lu/Drax pendiente, no APTO jugable hasta pasada limpia.
 - Lote MaterialPropertyBlock GPU (0.10.25.147): `Renderer.SetPropertyBlock` deja de ser respaldo local — copia el bloque al fijarlo como Unity, null lo limpia, el bloque por indice de material manda sobre el de todo el renderer y el color `_BaseColor`/`_Color` reemplaza el albedo de ese renderer/indice en el dibujo (mismo uniform por draw que ya usaba el material, sin tocar shader ni pipeline). FFI anadida al final de la tabla de materiales. Peces DeepSeek NO APTO corregido de raiz (indice desconocido no se confunde con 0, indice invalido no se guarda) + Gemini APTO (503 en claves 1-2 diagnosticado, clave 3 veredicto), reauditoria unica DeepSeek APTO; CI rama 52376207637 success. Deuda declarada: solo el color del bloque llega a GPU (resto sigue local), alfa sin recorte en sombra, renderer sin entidad empuja al fijar de nuevo en escena; puerta fisica FiringRange Lu/Drax pendiente, no APTO jugable hasta pasada limpia.
 - Lote blink primer Play (0.10.25.146): OnEnable de ScriptableObject diferido hasta deserializar todo el asset (cola hojas→contenedor, como Unity), sin pendientes cacheados sin inicializar ante excepciones de OnEnable/Apply. Sonda discriminante so_parametros_vistos 0 antes/2 después en CI. Peces DeepSeek NO APTO corregido + reauditoría NO APTO corregido (sin segunda reauditoría, riesgo declarado), NVIDIA APTO; Gemini 503 demanda en 3 claves y paquete menor, sustituido y declarado; Claude 403 saldo. Deuda declarada: HUD desordenado tras Stop/Edit sin módulo señalado por evidencia, no tocado a ciegas, guía .146 pide captura discriminante por momento; puerta física FiringRange Lu/Drax pendiente, no APTO jugable hasta pasada limpia.
 
