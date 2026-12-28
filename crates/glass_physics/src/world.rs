@@ -3215,6 +3215,34 @@ pub fn registrar_slots_colliders(
         self.collider_overrides.get(&key).copied().unwrap_or_default()
     }
 
+    /// Fuerza que Rapier reevalúe en el próximo substep los pares ya
+    /// registrados de un collider cuyo filtro de capas cambió.
+    ///
+    /// Raíz (peces .144): el par solapado ya existe en el grafo de la
+    /// narrow-phase, pero Rapier solo lo re-filtra (hook de capas) si
+    /// algún collider del par tiene un cambio que
+    /// `needs_narrow_phase_update` acepte. Reescribir `user_data` solo
+    /// marca MODIFIED (no basta) y despertar cuerpos no marca nada en
+    /// colliders estáticos: un par denegado, solapado y quieto quedaba
+    /// sin contacto/intersección ni Enter al permitirlo, hasta que un
+    /// AABB cambiara. `set_collision_groups` con el mismo valor es
+    /// no-op en Rapier 0.23, así que se alterna un bit del filter y
+    /// se restaura en la misma llamada: los grupos finales son
+    /// idénticos (ningún substep ve el intermedio) y queda marcado
+    /// GROUPS, el cambio que la narrow-phase usa para re-filtrar por
+    /// grupos. No toca forma, material, sensor ni el grafo: el par no
+    /// se duplica y Enter/Exit solo salen si el estado cambia.
+    fn forzar_refiltrado_capas(&mut self, ch: rapier3d::geometry::ColliderHandle) {
+        if let Some(collider) = self.collider_set.get_mut(ch) {
+            let groups = collider.collision_groups();
+            collider.set_collision_groups(InteractionGroups::new(
+                groups.memberships,
+                Group::from_bits_truncate(groups.filter.bits() ^ 1),
+            ));
+            collider.set_collision_groups(groups);
+        }
+    }
+
     /// Fija el override propio de un collider y refresca su efectivo.
     fn fijar_override_propio(
         &mut self,
@@ -3227,6 +3255,7 @@ pub fn registrar_slots_colliders(
         }
         self.collider_overrides.insert(key, override_);
         self.refresh_collider_override(ch);
+        self.forzar_refiltrado_capas(ch);
         // Despierta todo: el otro cuerpo del par puede estar dormido
         // (p. ej. cambiar la prioridad del suelo bajo una bola en
         // reposo) y el par debe reevaluarse en el siguiente substep.
@@ -3354,6 +3383,10 @@ pub fn registrar_slots_colliders(
             ));
         }
         self.refresh_collider_override(ch);
+        // Si el filter final coincide con el anterior, Rapier no marcó
+        // GROUPS y el par solapado quieto no se re-filtraría (ver
+        // `forzar_refiltrado_capas`).
+        self.forzar_refiltrado_capas(ch);
     }
 
     /// Refresca el override efectivo de todos los colliders del
@@ -3417,9 +3450,12 @@ pub fn registrar_slots_colliders(
 
     /// IgnoreLayerCollision de Unity: marca (o desmarca) el par de
     /// capas como ignorado, en ambos sentidos. La matriz la lee el
-    /// hook de par en cada substep; se despiertan los cuerpos para
-    /// que los contactos vivos se reevalúen. Capas fuera de 0..=31
-    /// devuelve false.
+    /// hook de par, pero Rapier solo re-filtra un par ya registrado
+    /// si un collider suyo cambió (ver `forzar_refiltrado_capas`):
+    /// se fuerza el re-filtrado de los colliders de las capas `a` y
+    /// `b` (acotado a afectados; el barrido para encontrarlos es
+    /// O(colliders), como el despertar de cuerpos) y se despiertan
+    /// los cuerpos. Capas fuera de 0..=31 devuelve false.
     pub fn set_ignore_layer_collision(&mut self, a: u32, b: u32, ignore: bool) -> bool {
         if a > 31 || b > 31 {
             return false;
@@ -3433,6 +3469,20 @@ pub fn registrar_slots_colliders(
         } else {
             self.ignore_layer_matrix[a as usize] &= !(1u32 << b);
             self.ignore_layer_matrix[b as usize] &= !(1u32 << a);
+        }
+        let afectados: Vec<rapier3d::geometry::ColliderHandle> = self
+            .collider_set
+            .iter()
+            .filter(|(_, c)| {
+                matches!(
+                    capa_de_membership(c.collision_groups().memberships.bits()),
+                    Some(capa) if capa == a || capa == b
+                )
+            })
+            .map(|(ch, _)| ch)
+            .collect();
+        for ch in afectados {
+            self.forzar_refiltrado_capas(ch);
         }
         for (_, rb) in self.rigid_body_set.iter_mut() {
             rb.wake_up(true);

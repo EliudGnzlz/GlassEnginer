@@ -360,3 +360,184 @@ fn slot_inexistente_no_finge() {
     assert_eq!(w.get_collider_include_layers(999, 0), None);
     assert_eq!(w.get_collider_layer_override_priority(BOLA, 7), None);
 }
+
+/// Mundo con la bola ya solapada con el suelo (centro y=0.25, radio
+/// 0.5, cara superior del suelo en y=0) y quieta: nadie cambia su
+/// AABB, así que Rapier no reevalúa el par por posición. Es el caso
+/// peces .144: permitir en caliente un par ya solapado y en reposo
+/// debe registrar contacto/intersección + Enter sin mover ningún
+/// cuerpo. Con bola estática nadie marca POSITION en el substep
+/// (medido: sin arreglo pares=0 enters=0 tras permitir); la
+/// cinemática queda en el set activo de Rapier y se reevalúa sola,
+/// pero se mide igual para que el arreglo no la rompa.
+fn mundo_solapado(suelo_trigger: bool, tipo_bola: BodyType) -> (PhysicsWorld, BodyHandle, BodyHandle) {
+    let mut w = PhysicsWorld::new();
+    let suelo = w.create_rigid_body(SUELO, BodyType::Static, [0.0, -0.5, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    let mut cfg_suelo = cfg(CAPA_SUELO);
+    cfg_suelo.is_trigger = suelo_trigger;
+    let h_suelo = w
+        .attach_box_collider_with_config(suelo, [10.0, 0.5, 10.0], &material(), "", cfg_suelo)
+        .expect("collider suelo");
+    w.registrar_slots_colliders(
+        SUELO,
+        vec![ColliderSlot { handle: h_suelo, fallback: material() }],
+        None,
+    );
+    let bola = w.create_rigid_body(BOLA, tipo_bola, [0.0, 0.25, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    let h_bola = w
+        .attach_sphere_collider_with_config(bola, 0.5, &material(), "", cfg(CAPA_BOLA))
+        .expect("collider bola");
+    w.registrar_slots_colliders(
+        BOLA,
+        vec![ColliderSlot { handle: h_bola, fallback: material() }],
+        None,
+    );
+    (w, bola, suelo)
+}
+
+#[test]
+fn permitir_matriz_con_solape_quieto_registra_par_y_enter() {
+    // Sólido: matriz denegada con solape quieto, luego permitir sin
+    // mover cuerpos. Antes del arreglo: pares=0 enters=0 para siempre.
+    let (mut w, bola, _suelo) = mundo_solapado(false, BodyType::Static);
+    assert!(w.set_ignore_layer_collision(1, 2, true));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 0 && m.exits == 0 && m.pares == 0,
+        "denegado solapado: enters={} exits={} pares={}",
+        m.enters, m.exits, m.pares
+    );
+    assert!(w.set_ignore_layer_collision(1, 2, false));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 1 && m.exits == 0 && m.pares == 1 && (m.y - 0.25).abs() < 0.001,
+        "permitido sin mover: enters={} exits={} pares={} y={}",
+        m.enters, m.exits, m.pares, m.y
+    );
+    // Y al revés, también quieto: denegar suelta con Exit, sin duplicar.
+    assert!(w.set_ignore_layer_collision(1, 2, true));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 0 && m.exits == 1 && m.pares == 0,
+        "denegado de nuevo: enters={} exits={} pares={}",
+        m.enters, m.exits, m.pares
+    );
+    assert!(w.set_ignore_layer_collision(1, 2, false));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 1 && m.exits == 0 && m.pares == 1,
+        "permitido otra vez: enters={} exits={} pares={}",
+        m.enters, m.exits, m.pares
+    );
+
+    // Trigger: misma secuencia sobre la intersección.
+    let (mut w, bola, _suelo) = mundo_solapado(true, BodyType::Static);
+    assert!(w.set_ignore_layer_collision(1, 2, true));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 0 && m.pares == 0,
+        "trigger denegado solapado: enters={} pares={}",
+        m.enters, m.pares
+    );
+    assert!(w.set_ignore_layer_collision(1, 2, false));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 1 && m.exits == 0 && m.pares == 1 && (m.y - 0.25).abs() < 0.001,
+        "trigger permitido sin mover: enters={} exits={} pares={} y={}",
+        m.enters, m.exits, m.pares, m.y
+    );
+
+    // Bola cinemática quieta en el trigger (caso Unity típico): el
+    // arreglo no debe duplicar el Enter ni perder el par.
+    let (mut w, bola, _suelo) = mundo_solapado(true, BodyType::Kinematic);
+    assert!(w.set_ignore_layer_collision(1, 2, true));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 0 && m.pares == 0,
+        "trigger cinemático denegado: enters={} pares={}",
+        m.enters, m.pares
+    );
+    assert!(w.set_ignore_layer_collision(1, 2, false));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 1 && m.exits == 0 && m.pares == 1,
+        "trigger cinemático permitido sin mover: enters={} exits={} pares={}",
+        m.enters, m.exits, m.pares
+    );
+}
+
+#[test]
+fn quitar_exclude_con_solape_quieto_registra_par_y_enter() {
+    // Exclude de collider denegando el solape quieto; quitarlo en
+    // caliente sin mover cuerpos debe registrar par + Enter.
+    let (mut w, bola, _suelo) = mundo_solapado(false, BodyType::Static);
+    assert!(w.set_collider_exclude_layers(BOLA, 0, 1 << CAPA_SUELO));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 0 && m.exits == 0 && m.pares == 0,
+        "exclude solapado: enters={} exits={} pares={}",
+        m.enters, m.exits, m.pares
+    );
+    assert!(w.set_collider_exclude_layers(BOLA, 0, 0));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 1 && m.exits == 0 && m.pares == 1 && (m.y - 0.25).abs() < 0.001,
+        "exclude quitado sin mover: enters={} exits={} pares={} y={}",
+        m.enters, m.exits, m.pares, m.y
+    );
+
+    // Trigger con exclude de Rigidbody: quitarlo también registra.
+    let (mut w, bola, _suelo) = mundo_solapado(true, BodyType::Static);
+    assert!(w.set_exclude_layers(bola, 1 << CAPA_SUELO));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 0 && m.pares == 0,
+        "trigger RB exclude solapado: enters={} pares={}",
+        m.enters, m.pares
+    );
+    assert!(w.set_exclude_layers(bola, 0));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 1 && m.exits == 0 && m.pares == 1,
+        "trigger RB exclude quitado sin mover: enters={} exits={} pares={}",
+        m.enters, m.exits, m.pares
+    );
+}
+
+#[test]
+fn include_runtime_con_solape_quieto_registra_par_y_enter() {
+    // Matriz denegada con solape quieto; el include de collider en
+    // caliente (que vence a la matriz) debe registrar par + Enter
+    // sin mover cuerpos. Ídem el include de Rigidbody.
+    let (mut w, bola, _suelo) = mundo_solapado(false, BodyType::Static);
+    assert!(w.set_ignore_layer_collision(1, 2, true));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 0 && m.pares == 0,
+        "matriz denegada solapado: enters={} pares={}",
+        m.enters, m.pares
+    );
+    assert!(w.set_collider_include_layers(BOLA, 0, 1 << CAPA_SUELO));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 1 && m.exits == 0 && m.pares == 1 && (m.y - 0.25).abs() < 0.001,
+        "collider include sin mover: enters={} exits={} pares={} y={}",
+        m.enters, m.exits, m.pares, m.y
+    );
+
+    let (mut w, bola, _suelo) = mundo_solapado(true, BodyType::Static);
+    assert!(w.set_ignore_layer_collision(1, 2, true));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 0 && m.pares == 0,
+        "trigger matriz denegada solapado: enters={} pares={}",
+        m.enters, m.pares
+    );
+    assert!(w.set_include_layers(bola, 1 << CAPA_SUELO));
+    let m = medir(&mut w, bola, 30);
+    assert!(
+        m.enters == 1 && m.exits == 0 && m.pares == 1,
+        "trigger RB include sin mover: enters={} exits={} pares={}",
+        m.enters, m.exits, m.pares
+    );
+}
