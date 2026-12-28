@@ -16,7 +16,11 @@
 //! (kill al grupo, apagón) no hay informe; el informe del vigilante es
 //! cabecera sin backtrace ni minidump (el proceso ya no existe cuando
 //! el padre escribe; Unity recibe el aviso con el proceso suspendido y
-//! sí puede volcar). `GLASS_SIN_VIGILANTE=1` lo desactiva (depuración).
+//! sí puede volcar). En Windows el job se asigna tras el spawn: si
+//! matan al padre en esa ventana mínima o la asignación falla
+//! (declarado por stderr), el hijo puede quedar huérfano; cerrarlo
+//! pide crear el proceso suspendido. `GLASS_SIN_VIGILANTE=1` lo
+//! desactiva (depuración).
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -96,7 +100,19 @@ fn informe_fresco(ruta: &Path, antes: Huella, pid_hijo: u32) -> bool {
     if f.read_to_string(&mut cola).is_err() {
         return false;
     }
-    cola.contains(&format!("pid={pid_hijo}"))
+    contiene_pid_exacto(&cola, pid_hijo)
+}
+
+/// Campo `pid=<n>` exacto y delimitado: `pid=123` no debe casar con
+/// `pid=1234` ni con `ppid=123` de otra instancia (reauditoría .141).
+fn contiene_pid_exacto(texto: &str, pid: u32) -> bool {
+    let aguja = format!("pid={pid}");
+    texto.match_indices(&aguja).any(|(i, _)| {
+        let antes_ok = i == 0 || !texto.as_bytes()[i - 1].is_ascii_alphanumeric();
+        let fin = i + aguja.len();
+        let despues_ok = fin == texto.len() || !texto.as_bytes()[fin].is_ascii_digit();
+        antes_ok && despues_ok
+    })
 }
 
 /// Decisión pura del vigilante: escribe solo si la muerte fue anormal
@@ -150,7 +166,7 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
     // Sin huérfanos (peces .141): si matan solo al padre (host MCP
     // que termina el PID que lanzó), el hijo no debe seguir vivo sin
     // vigilante ni reteniendo los stdio del host. Unix: el hijo pide
-    // SIGTERM cuando muera su padre (PR_SET_PDEATHSIG, con guarda de
+    // SIGKILL cuando muera su padre (PR_SET_PDEATHSIG, con guarda de
     // carrera por ppid). Windows: job object kill-on-close abajo.
     #[cfg(target_os = "linux")]
     {
@@ -158,9 +174,9 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
         let pid_padre = std::process::id() as libc::pid_t;
         unsafe {
             comando.pre_exec(move || {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
                 if libc::getppid() != pid_padre {
-                    libc::raise(libc::SIGTERM);
+                    libc::raise(libc::SIGKILL);
                 }
                 Ok(())
             });
@@ -260,5 +276,14 @@ mod tests {
         // Muerte limpia o exit con código -> nunca escribe.
         assert!(!debe_escribir(false, false));
         assert!(!debe_escribir(false, true));
+    }
+
+    #[test]
+    fn pid_exacto_no_casa_prefijos_ni_ppid() {
+        assert!(contiene_pid_exacto("CRASH pid=123 tid=9", 123));
+        assert!(contiene_pid_exacto("motor pid=123 murio", 123));
+        assert!(!contiene_pid_exacto("CRASH pid=1234 tid=9", 123));
+        assert!(!contiene_pid_exacto("CRASH ppid=123 tid=9", 123));
+        assert!(!contiene_pid_exacto("sin pid aqui", 123));
     }
 }
