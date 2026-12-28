@@ -186,6 +186,14 @@ fn e2e_domain_reload_contador_a_cero_y_handler_no_duplica() {
         ("exterior_valores_tras_play2_reset", 1),
         ("readonly_ciclico_tras_play2_reset", 13),
         ("fallos_segundo_reset", 0),
+        ("readonly_tupla_valor_despues", 19),
+        ("readonly_coleccion_valor_despues", 20),
+        ("clonable_valor_despues", 21),
+        ("comparador_usos_despues", 0),
+        ("comparador_misma_instancia_despues", 1),
+        ("mapa_comparador_valor_despues", 22),
+        ("readonly_par_a_valor_despues", 23),
+        ("readonly_par_identidad_despues", 1),
     ] {
         assert_eq!(
             conteo(&v, clave),

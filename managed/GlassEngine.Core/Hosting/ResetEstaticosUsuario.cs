@@ -198,6 +198,29 @@ internal static class ResetEstaticosUsuario
             ReferenceEqualityComparer.Instance);
         var restaurados = new Dictionary<object, object>(
             ReferenceEqualityComparer.Instance);
+        // Pre-registro de identidad readonly de TODOS los tipos:
+        // un readonly A que referencia a otro readonly B (o ciclo
+        // de dos nodos) debe resolver a la instancia viva de B,
+        // no a un clon creado antes de visitar B.
+        foreach (Type tipo in tipos)
+        {
+            if (tipo.ContainsGenericParameters || tipo.IsEnum)
+                continue;
+            foreach (FieldInfo campo in CamposEstaticosDe(tipo))
+            {
+                if (!campo.IsInitOnly || campo.IsLiteral)
+                    continue;
+                if (!Iniciales.TryGetValue(campo, out object? inicialRo)
+                    || inicialRo is null
+                    || inicialRo.GetType().IsValueType)
+                    continue;
+                object? actualRo = campo.GetValue(null);
+                if (actualRo is not null
+                    && !ReferenceEquals(actualRo, inicialRo)
+                    && !mapa.ContainsKey(inicialRo))
+                    mapa[inicialRo] = actualRo;
+            }
+        }
         foreach (Type tipo in tipos)
         {
             if (tipo.ContainsGenericParameters || tipo.IsEnum)
@@ -351,15 +374,21 @@ internal static class ResetEstaticosUsuario
             // compartiría la lista/objeto interior con el snapshot.
             if (!TieneReferencias(tipo))
                 return valor;
+            // Caja compartida/cíclica: misma caja, mismo clon.
+            if (mapa.TryGetValue(valor, out object? cajaYaClonada))
+                return cajaYaClonada;
             if (profundidad >= ProfundidadMaximaClon)
             {
                 FallosClon++;
-                return valor; // copia por valor: interior declarado
+                object cajaSuperficial = CopiaSuperficial(valor);
+                mapa[valor] = cajaSuperficial;
+                return cajaSuperficial;
             }
             // Caja NUEVA: `object caja = valor` aliasa la caja ya
             // existente si el estático/elemento es object/interfaz,
             // y SetValue mutaría el snapshot en sitio.
             object caja = CopiaSuperficial(valor);
+            mapa[valor] = caja;
             foreach (FieldInfo campo in CamposInstancia(tipo))
             {
                 if (campo.IsLiteral)
@@ -423,8 +452,9 @@ internal static class ResetEstaticosUsuario
                 // Conservar el IEqualityComparer original (p. ej.
                 // StringComparer.OrdinalIgnoreCase): recrear con el
                 // comparador por defecto cambia la semántica.
-                object? comparador = tipo.GetProperty("Comparer")
-                    ?.GetValue(valor);
+                object? comparador = ClonarComparador(
+                    tipo.GetProperty("Comparer")?.GetValue(valor),
+                    mapa, profundidad);
                 copiaDict = comparador is not null
                     ? Activator.CreateInstance(tipo, comparador) as IDictionary
                     : Activator.CreateInstance(tipo) as IDictionary;
@@ -448,8 +478,9 @@ internal static class ResetEstaticosUsuario
             object? copia = null;
             try
             {
-                object? comparador = tipo.GetProperty("Comparer")
-                    ?.GetValue(valor);
+                object? comparador = ClonarComparador(
+                    tipo.GetProperty("Comparer")?.GetValue(valor),
+                    mapa, profundidad);
                 copia = comparador is not null
                     ? Activator.CreateInstance(tipo, comparador)
                     : Activator.CreateInstance(tipo);
@@ -494,11 +525,23 @@ internal static class ResetEstaticosUsuario
             // antes, declarado en la cabecera.
             if (valor is ICloneable clonableFramework)
             {
-                object clonFramework = clonableFramework.Clone();
-                mapa[valor] = clonFramework;
-                return clonFramework;
+                try
+                {
+                    object clonFramework = clonableFramework.Clone();
+                    if (!ReferenceEquals(clonFramework, valor))
+                    {
+                        mapa[valor] = clonFramework;
+                        return clonFramework;
+                    }
+                }
+                catch { FallosClon++; }
             }
-            return valor;
+            // Nunca la instancia original compartida con el
+            // snapshot: copia superficial aislada (interior de
+            // runtime declarado en la cabecera).
+            object superficialFramework = CopiaSuperficial(valor);
+            mapa[valor] = superficialFramework;
+            return superficialFramework;
         }
         // Objeto de usuario: MemberwiseClone como base y cada campo
         // de instancia sustituido por su clon profundo.
@@ -517,12 +560,15 @@ internal static class ResetEstaticosUsuario
         }
         catch
         {
-            copiaObjeto = null;
+            FallosClon++;
+            copiaObjeto = CopiaSuperficial(valor);
         }
         if (copiaObjeto is null || ReferenceEquals(copiaObjeto, valor))
         {
             FallosClon++;
-            return valor;
+            copiaObjeto = CopiaSuperficial(valor);
+            if (ReferenceEquals(copiaObjeto, valor))
+                return valor;
         }
         mapa[valor] = copiaObjeto;
         foreach (FieldInfo campo in CamposInstancia(tipo))
@@ -559,6 +605,18 @@ internal static class ResetEstaticosUsuario
             }
         }
         return copiaObjeto;
+    }
+
+    // Comparador de Dictionary/HashSet: singleton de framework se
+    // comparte; comparador de usuario se clona en profundidad para
+    // no compartir estado mutable con el snapshot.
+    private static object? ClonarComparador(
+        object? comparador, Dictionary<object, object> mapa,
+        int profundidad)
+    {
+        if (comparador is null || EsFramework(comparador.GetType()))
+            return comparador;
+        return ClonarProfundo(comparador, mapa, profundidad + 1);
     }
 
     // Copia superficial aislada (MemberwiseClone): para la caja
@@ -621,15 +679,55 @@ internal static class ResetEstaticosUsuario
                 && def.StartsWith("System.Tuple`", StringComparison.Ordinal))
             {
                 var items = new List<object?>();
-                for (int i = 1; ; i++)
+                int aridad = tipo.GetGenericArguments().Length;
+                for (int i = 1; i <= Math.Min(aridad, 7); i++)
                 {
                     PropertyInfo? prop = tipo.GetProperty($"Item{i}");
-                    if (prop is null)
-                        break;
                     items.Add(ClonarProfundo(
-                        prop.GetValue(valor), mapa, profundidad + 1));
+                        prop?.GetValue(valor), mapa, profundidad + 1));
                 }
-                return Activator.CreateInstance(tipo, items.ToArray());
+                if (aridad == 8)
+                {
+                    // Tuple de 8: el octavo viaja en Rest (Tuple).
+                    PropertyInfo? rest = tipo.GetProperty("Rest");
+                    items.Add(ClonarProfundo(
+                        rest?.GetValue(valor), mapa, profundidad + 1));
+                }
+                object? tupla = Activator.CreateInstance(
+                    tipo, items.ToArray());
+                if (tupla is not null)
+                    mapa[valor] = tupla;
+                return tupla;
+            }
+            if (valor is IDictionary diccionarioRo
+                && tipo.IsGenericType
+                && tipo.GetGenericArguments().Length == 2)
+            {
+                // ReadOnlyDictionary<K,V>: ctor(IDictionary<K,V>)
+                // sobre diccionario nuevo registrado antes de llenar.
+                Type dictTipo = typeof(Dictionary<,>).MakeGenericType(
+                    tipo.GetGenericArguments());
+                var dict = (IDictionary)Activator.CreateInstance(dictTipo)!;
+                foreach (ConstructorInfo ctor in tipo.GetConstructors())
+                {
+                    ParameterInfo[] ps = ctor.GetParameters();
+                    if (ps.Length == 1
+                        && ps[0].ParameterType.IsAssignableFrom(dictTipo))
+                    {
+                        object envoltorio =
+                            ctor.Invoke(new object[] { dict });
+                        mapa[valor] = envoltorio;
+                        foreach (DictionaryEntry entrada in diccionarioRo)
+                        {
+                            object? clave = ClonarProfundo(
+                                entrada.Key, mapa, profundidad + 1);
+                            if (clave is not null)
+                                dict[clave] = ClonarProfundo(
+                                    entrada.Value, mapa, profundidad + 1);
+                        }
+                        return envoltorio;
+                    }
+                }
             }
             if (valor is IEnumerable enumerable
                 && tipo.IsGenericType
@@ -640,14 +738,23 @@ internal static class ResetEstaticosUsuario
                 Type elemento = tipo.GetGenericArguments()[0];
                 Type listaTipo = typeof(List<>).MakeGenericType(elemento);
                 var lista = (IList)Activator.CreateInstance(listaTipo)!;
-                foreach (object? item in enumerable)
-                    lista.Add(ClonarProfundo(item, mapa, profundidad + 1));
                 foreach (ConstructorInfo ctor in tipo.GetConstructors())
                 {
                     ParameterInfo[] ps = ctor.GetParameters();
                     if (ps.Length == 1
                         && ps[0].ParameterType.IsAssignableFrom(listaTipo))
-                        return ctor.Invoke(new object[] { lista });
+                    {
+                        // Registrar en el mapa ANTES de rellenar:
+                        // un elemento que referencia la colección
+                        // resuelve a este clon, no recursa a 128.
+                        object envoltorio =
+                            ctor.Invoke(new object[] { lista });
+                        mapa[valor] = envoltorio;
+                        foreach (object? item in enumerable)
+                            lista.Add(ClonarProfundo(
+                                item, mapa, profundidad + 1));
+                        return envoltorio;
+                    }
                 }
             }
         }
@@ -686,6 +793,32 @@ internal static class ResetEstaticosUsuario
         }
     }
 
+    // Interior de contenedor framework readonly (Tuple,
+    // ReadOnlyCollection/Dictionary): campos objeto en sitio.
+    private static bool RestaurarInteriorFramework(
+        object actual, object inicial,
+        Dictionary<object, object> mapa,
+        Dictionary<object, object> restaurados, int profundidad)
+    {
+        string nombreTipo = actual.GetType().Name;
+        if (!nombreTipo.StartsWith("Tuple`", StringComparison.Ordinal)
+            && !nombreTipo.StartsWith("ReadOnly", StringComparison.Ordinal))
+            return false;
+        foreach (FieldInfo campo in CamposInstancia(actual.GetType()))
+        {
+            if (campo.IsLiteral)
+                continue;
+            object? valorActual = campo.GetValue(actual);
+            object? valorInicial = campo.GetValue(inicial);
+            if (valorActual is null || valorInicial is null
+                || valorActual.GetType().IsValueType)
+                continue;
+            RestaurarEnSitio(valorActual, valorInicial,
+                mapa, restaurados, profundidad + 1);
+        }
+        return true;
+    }
+
     /// <summary>
     /// Restaura en sitio el interior de un static readonly desde el
     /// snapshot: array elemento a elemento, diccionario/lista/set
@@ -714,14 +847,20 @@ internal static class ResetEstaticosUsuario
         if (!mapa.ContainsKey(inicial))
             mapa[inicial] = actual;
         if (profundidad >= ProfundidadMaximaClon)
+        {
+            FallosClon++;
             return;
+        }
         if (actual is Array arrayActual && inicial is Array arrayInicial)
         {
             // readonly T[]: no Clear (IList fijo lanza); copiar
             // elemento a elemento sobre el mismo array, clonando,
             // respetando el límite inferior de cada uno.
             if (arrayActual.Rank != arrayInicial.Rank)
+            {
+                FallosClon++;
                 return;
+            }
             var indicesActual = new int[arrayActual.Rank];
             var indicesInicial = new int[arrayInicial.Rank];
             void CopiarDimension(int dimension)
@@ -754,7 +893,9 @@ internal static class ResetEstaticosUsuario
         {
             if (dictActual.IsReadOnly)
             {
-                FallosClon++;
+                if (!RestaurarInteriorFramework(
+                        actual, inicial, mapa, restaurados, profundidad))
+                    FallosClon++;
                 return;
             }
             dictActual.Clear();
@@ -771,7 +912,9 @@ internal static class ResetEstaticosUsuario
         {
             if (listaActual.IsReadOnly || listaActual.IsFixedSize)
             {
-                FallosClon++;
+                if (!RestaurarInteriorFramework(
+                        actual, inicial, mapa, restaurados, profundidad))
+                    FallosClon++;
                 return;
             }
             listaActual.Clear();
@@ -813,8 +956,18 @@ internal static class ResetEstaticosUsuario
                 });
             return;
         }
-        if (EsFramework(actual.GetType()) || actual is UnityEngine.Object)
+        if (actual is UnityEngine.Object)
             return;
+        if (EsFramework(actual.GetType()))
+        {
+            // Tuple/ReadOnlyCollection/ReadOnlyDictionary readonly:
+            // el contenedor no se reescribe, pero sus elementos
+            // objeto sí se restauran en sitio. Otros framework:
+            // interior de runtime declarado, sin tocar.
+            RestaurarInteriorFramework(
+                actual, inicial, mapa, restaurados, profundidad);
+            return;
+        }
         // Objeto de usuario readonly: campo a campo desde el
         // snapshot. Un campo readonly de instancia con objeto
         // dentro se restaura en sitio recursivamente.

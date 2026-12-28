@@ -8439,6 +8439,31 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 .SondaDomainReload.CajaStruct;
             int cajaValoresDespues = caja.Interior.Valores.Count;
             int cajaValorPrimeroDespues = caja.Interior.Valores[0];
+            int readonlyTuplaValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaTupla.Item1.Valor;
+            int readonlyColeccionValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaColeccion[0].Valor;
+            int clonableValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.Clonable.Valor;
+            int comparadorUsosDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.Comparador.Usos;
+            int comparadorMismaInstancia = ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload.Comparador,
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .MapaComparador.Comparer) ? 1 : 0;
+            int mapaComparadorValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.MapaComparador["CLAVE"].Valor;
+            int readonlyParAValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaParA.Valor;
+            int readonlyParIdentidad = ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .SoloLecturaParA.Siguiente,
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .SoloLecturaParB) && ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .SoloLecturaParB.Siguiente,
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .SoloLecturaParA) ? 1 : 0;
 
             // Play 2: mismo Awake; el handler debe existir una vez.
             GlassEngine.Core.Scripts.SondaDomainReload.SimularPlay();
@@ -8511,6 +8536,14 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["matriz_valor_despues"] = matrizValorDespues,
                     ["caja_valores_despues"] = cajaValoresDespues,
                     ["caja_valor_primero_despues"] = cajaValorPrimeroDespues,
+                    ["readonly_tupla_valor_despues"] = readonlyTuplaValorDespues,
+                    ["readonly_coleccion_valor_despues"] = readonlyColeccionValorDespues,
+                    ["clonable_valor_despues"] = clonableValorDespues,
+                    ["comparador_usos_despues"] = comparadorUsosDespues,
+                    ["comparador_misma_instancia_despues"] = comparadorMismaInstancia,
+                    ["mapa_comparador_valor_despues"] = mapaComparadorValorDespues,
+                    ["readonly_par_a_valor_despues"] = readonlyParAValorDespues,
+                    ["readonly_par_identidad_despues"] = readonlyParIdentidad,
                     ["nodo_valor_tras_play2_reset"] = nodoValorTrasPlay2,
                     ["exterior_valores_tras_play2_reset"] = exteriorValoresTrasPlay2,
                     ["readonly_ciclico_tras_play2_reset"] = readonlyCiclicoTrasPlay2,

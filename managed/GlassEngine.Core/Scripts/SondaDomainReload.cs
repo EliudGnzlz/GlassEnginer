@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 
 namespace GlassEngine.Core.Scripts;
 
@@ -121,6 +122,47 @@ public static class SondaDomainReload
         return n;
     }
 
+    public static readonly Tuple<NodoSonda> SoloLecturaTupla =
+        Tuple.Create(new NodoSonda { Valor = 19 });
+    public static readonly ReadOnlyCollection<NodoSonda>
+        SoloLecturaColeccion = new(
+            new List<NodoSonda> { new() { Valor = 20 } });
+
+    public sealed class ClonableSonda : ICloneable
+    {
+        public int Valor;
+        public object Clone() => MemberwiseClone();
+    }
+
+    public static ClonableSonda Clonable = new() { Valor = 21 };
+
+    public sealed class ComparadorSonda : IEqualityComparer<string>
+    {
+        public int Usos;
+        public bool Equals(string? x, string? y) =>
+            string.Equals(x, y, StringComparison.OrdinalIgnoreCase);
+        public int GetHashCode(string obj) =>
+            StringComparer.OrdinalIgnoreCase.GetHashCode(obj);
+    }
+
+    public static ComparadorSonda Comparador = new();
+    public static Dictionary<string, NodoSonda> MapaComparador =
+        new(Comparador) { ["Clave"] = new NodoSonda { Valor = 22 } };
+
+    private static NodoSonda? ParBTemporal;
+    public static readonly NodoSonda SoloLecturaParA = CrearParA();
+    public static readonly NodoSonda SoloLecturaParB = ParBTemporal!;
+
+    private static NodoSonda CrearParA()
+    {
+        var a = new NodoSonda { Valor = 23 };
+        var b = new NodoSonda { Valor = 24 };
+        a.Siguiente = b;
+        b.Siguiente = a;
+        ParBTemporal = b;
+        return a;
+    }
+
     /// <summary>Evento estático propio: las suscripciones del Play
     /// anterior no sobreviven al reset.</summary>
     public static event Action? AlAlgo;
@@ -165,6 +207,12 @@ public static class SondaDomainReload
         SoloLecturaEnlazada.AddLast(99);
         Matriz[0, 0].Valor = 99;
         ((ExteriorSonda)CajaStruct).Interior.Valores.Add(99);
+        SoloLecturaTupla.Item1.Valor = 99;
+        SoloLecturaColeccion[0].Valor = 99;
+        Clonable.Valor = 99;
+        Comparador.Usos = 99;
+        MapaComparador["CLAVE"].Valor = 99;
+        SoloLecturaParA.Valor = 99;
         AlAlgo += HandlerPropio;
         UnityEngine.SceneManagement.SceneManager.sceneLoaded += HandlerEscena;
     }
