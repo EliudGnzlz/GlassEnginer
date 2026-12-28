@@ -334,6 +334,14 @@ struct PhysicsBridgeCallbacks {
     // Añadidos AL FINAL (vehículos): drive e info de WheelCollider.
     set_wheel_drive: *const c_void,
     get_wheel_info: *const c_void,
+    // Añadidos AL FINAL (.144): Layer Overrides por collider
+    // (include/exclude/priority de Unity) por (entidad, índice).
+    collider_set_include_layers: *const c_void,
+    collider_get_include_layers: *const c_void,
+    collider_set_exclude_layers: *const c_void,
+    collider_get_exclude_layers: *const c_void,
+    collider_set_layer_override_priority: *const c_void,
+    collider_get_layer_override_priority: *const c_void,
 }
 
 type InitPhysicsBridgeFn = unsafe extern "system" fn(*const PhysicsBridgeCallbacks);
@@ -1469,6 +1477,12 @@ impl ScriptHost {
     get_collider_shape: glass_physics::glass_physics_get_collider_shape as *const c_void,
     set_wheel_drive: glass_physics::glass_physics_set_wheel_drive as *const c_void,
     get_wheel_info: glass_physics::glass_physics_get_wheel_info as *const c_void,
+    collider_set_include_layers: glass_physics::glass_collider_set_include_layers as *const c_void,
+    collider_get_include_layers: glass_physics::glass_collider_get_include_layers as *const c_void,
+    collider_set_exclude_layers: glass_physics::glass_collider_set_exclude_layers as *const c_void,
+    collider_get_exclude_layers: glass_physics::glass_collider_get_exclude_layers as *const c_void,
+    collider_set_layer_override_priority: glass_physics::glass_collider_set_layer_override_priority as *const c_void,
+    collider_get_layer_override_priority: glass_physics::glass_collider_get_layer_override_priority as *const c_void,
             };
             let callbacks = validar_tabla_callbacks("Physics", callbacks);
             unsafe {

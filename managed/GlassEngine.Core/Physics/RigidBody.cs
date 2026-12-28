@@ -157,18 +157,21 @@ public sealed class RigidBody
     }
 
     /// <summary>
-    /// Capas con las que este cuerpo SÍ colisiona (includeLayers de Unity). Defecto: todas (uint.MaxValue).
-    /// Se aplica a TODOS los colliders del cuerpo, también a los añadidos después:
-    /// filtro efectivo = máscara del collider &amp; IncludeLayers &amp; ~ExcludeLayers. La capa del collider no cambia.
-    /// Rapier prueba el par en ambas direcciones: basta con que uno de los dos cuerpos filtre al otro.
+    /// Capas ADICIONALES a la matriz de colisión que los colliders de
+    /// este cuerpo pueden contactar (Rigidbody.includeLayers de
+    /// Unity). Defecto 0 = sin override, manda la matriz; no es una
+    /// lista blanca. Se aplica a TODOS los colliders del cuerpo,
+    /// también a los añadidos después, en unión con el override de
+    /// cada collider. La decisión es por par exacto con arbitraje
+    /// por layerOverridePriority.
     /// </summary>
     public uint IncludeLayers
     {
         get
         {
-            if (!IsValid) return uint.MaxValue;
+            if (!IsValid) return 0;
             long v = RuntimeBridge.GetIncludeLayers(Handle);
-            return v < 0 ? uint.MaxValue : (uint)v;
+            return v < 0 ? 0 : (uint)v;
         }
         set
         {
@@ -177,10 +180,10 @@ public sealed class RigidBody
     }
 
     /// <summary>
-    /// Capas con las que este cuerpo NO colisiona (excludeLayers de Unity). Defecto: ninguna (0).
-    /// Se aplica a TODOS los colliders del cuerpo, también a los añadidos después:
-    /// filtro efectivo = máscara del collider &amp; IncludeLayers &amp; ~ExcludeLayers. La capa del collider no cambia.
-    /// Rapier prueba el par en ambas direcciones: basta con que uno de los dos cuerpos filtre al otro.
+    /// Capas que ningún collider de este cuerpo contacta
+    /// (Rigidbody.excludeLayers de Unity; excluir manda sobre
+    /// incluir). Defecto 0. Se aplica a TODOS los colliders del
+    /// cuerpo, también a los añadidos después.
     /// </summary>
     public uint ExcludeLayers
     {

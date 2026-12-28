@@ -214,6 +214,33 @@ pub struct ColliderSpec {
     /// valor histórico y no se serializa.
     #[serde(default = "default_direction_y", skip_serializing_if = "es_y")]
     pub direction: String,
+    /// `Collider.includeLayers` de Unity: capas ADICIONALES a la
+    /// matriz que este collider puede contactar. 0 = sin override
+    /// (defecto Unity; no bloquea nada por sí solo).
+    #[serde(default, skip_serializing_if = "es_cero_u32")]
+    pub include_layers: u32,
+    /// `Collider.excludeLayers`: capas que este collider no contacta
+    /// aunque la matriz o el include las permitan. Defecto 0.
+    #[serde(default, skip_serializing_if = "es_cero_u32")]
+    pub exclude_layers: u32,
+    /// `Collider.layerOverridePriority`: prioridad ante decisiones
+    /// de capas en conflicto entre los dos colliders. Defecto 0.
+    #[serde(default, skip_serializing_if = "es_cero_i32")]
+    pub layer_override_priority: i32,
+}
+
+impl Default for ColliderSpec {
+    fn default() -> Self {
+        spec_por_defecto("Box")
+    }
+}
+
+fn es_cero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn es_cero_i32(v: &i32) -> bool {
+    *v == 0
 }
 
 /// Spec de collider con los valores por defecto de su forma, como el que
@@ -233,6 +260,9 @@ pub fn spec_por_defecto(shape: &str) -> ColliderSpec {
         is_trigger: false,
         material: String::new(),
         direction: default_direction_y(),
+        include_layers: 0,
+        exclude_layers: 0,
+        layer_override_priority: 0,
     }
 }
 
@@ -616,6 +646,15 @@ pub struct PhysicsData {
     /// true = el Mesh Collider es sensor.
     #[serde(default)]
     pub mesh_collider_is_trigger: bool,
+    /// `Collider.includeLayers` del Mesh Collider. Defecto 0.
+    #[serde(default, skip_serializing_if = "es_cero_u32")]
+    pub mesh_collider_include_layers: u32,
+    /// `Collider.excludeLayers` del Mesh Collider. Defecto 0.
+    #[serde(default, skip_serializing_if = "es_cero_u32")]
+    pub mesh_collider_exclude_layers: u32,
+    /// `Collider.layerOverridePriority` del Mesh Collider. Defecto 0.
+    #[serde(default, skip_serializing_if = "es_cero_i32")]
+    pub mesh_collider_layer_override_priority: i32,
     /// Amortiguación lineal (freno de velocidad). Defecto histórico 1.5.
     #[serde(default = "default_linear_damping")]
     pub linear_damping: f32,
@@ -632,9 +671,11 @@ pub struct PhysicsData {
     /// en Rapier: manda el máximo. Defecto 4.
     #[serde(default = "default_solver_velocity_iterations")]
     pub solver_velocity_iterations: u32,
-    /// includeLayers por cuerpo (Unity): capas con las que SÍ colisiona. Distinto
-    /// de collision_mask (máscara del collider). Defecto u32::MAX.
-    #[serde(default = "default_include_layers")]
+    /// `Rigidbody.includeLayers` (Unity): capas ADICIONALES a la
+    /// matriz que los colliders del cuerpo pueden contactar.
+    /// Defecto 0 = sin override. (Antes era u32::MAX con semántica
+    /// de lista blanca; la app migra ese valor autorado a 0.)
+    #[serde(default)]
     pub include_layers: u32,
     /// excludeLayers por cuerpo (Unity): capas con las que NO colisiona. Defecto 0.
     #[serde(default)]
@@ -674,10 +715,6 @@ fn default_solver_iterations() -> u32 {
 
 fn default_solver_velocity_iterations() -> u32 {
     4
-}
-
-fn default_include_layers() -> u32 {
-    u32::MAX
 }
 
 fn default_true() -> bool {
@@ -722,7 +759,7 @@ impl Default for PhysicsData {
             constraints: 0,
             colliders: Vec::new(),
             solver_velocity_iterations: 4,
-            include_layers: u32::MAX,
+            include_layers: 0,
             exclude_layers: 0,
             automatic_center_of_mass: true,
             automatic_inertia_tensor: true,
@@ -731,6 +768,9 @@ impl Default for PhysicsData {
             mesh_collider_model: String::new(),
             mesh_collider_object: String::new(),
             mesh_collider_is_trigger: false,
+            mesh_collider_include_layers: 0,
+            mesh_collider_exclude_layers: 0,
+            mesh_collider_layer_override_priority: 0,
             linear_damping: 1.5,
             angular_damping: 0.0,
             solver_iterations: 4,
@@ -4766,7 +4806,7 @@ impl EntityData {
                 constraints: 0,
                 linear_damping: 1.5,
                 solver_velocity_iterations: 4,
-                include_layers: u32::MAX,
+                include_layers: 0,
                 exclude_layers: 0,
                 automatic_center_of_mass: true,
                 automatic_inertia_tensor: true,
@@ -4782,6 +4822,9 @@ impl EntityData {
                 mesh_collider_model: String::new(),
                 mesh_collider_object: String::new(),
                 mesh_collider_is_trigger: false,
+                mesh_collider_include_layers: 0,
+                mesh_collider_exclude_layers: 0,
+                mesh_collider_layer_override_priority: 0,
             })
         } else {
             None

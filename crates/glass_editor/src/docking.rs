@@ -1675,6 +1675,7 @@ impl EditorDockingLayout {
                                         is_trigger: false,
                                         material: String::new(),
                                         direction: "Y".to_string(),
+                                        ..Default::default()
                                     }],
                                     ..Default::default()
                                 });

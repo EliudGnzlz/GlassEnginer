@@ -48,6 +48,16 @@ public class Rbcc100Probe : GlassBehaviour
         _rb.ExcludeLayers = 0x2u;
         Check("RB capas", _rb.IncludeLayers == 0xFFu && _rb.ExcludeLayers == 0x2u,
             $"inc={_rb.IncludeLayers} exc={_rb.ExcludeLayers}");
+        // Layer Overrides por collider (.144): ida/vuelta al nativo.
+        var colCapas = _rb.GetCollider(0);
+        colCapas.IncludeLayers = 0x8u;
+        colCapas.ExcludeLayers = 0x20u;
+        colCapas.LayerOverridePriority = 4;
+        var colCapas2 = _rb.GetCollider(0);
+        Check("Collider capas",
+            colCapas2.IncludeLayers == 0x8u && colCapas2.ExcludeLayers == 0x20u &&
+            colCapas2.LayerOverridePriority == 4,
+            $"inc={colCapas2.IncludeLayers} exc={colCapas2.ExcludeLayers} pri={colCapas2.LayerOverridePriority}");
 
         Check("RB automaticCOM defecto", _rb.AutomaticCenterOfMass && _rb.AutomaticInertiaTensor);
         _rb.CenterOfMass = new Vector3(0.3f, -0.2f, 0.1f);

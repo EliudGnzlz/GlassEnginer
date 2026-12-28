@@ -33,6 +33,156 @@ pub struct SlotsColliders {
     pub mesh: Option<ColliderSlot>,
 }
 
+/// Layer Overrides efectivos de UN collider (Unity): unión de los del
+/// propio collider y los de su Rigidbody. `include` añade capas a las
+/// que la matriz ya permite, `exclude` las retira después (incluir y
+/// excluir la misma capa = excluida) y `priority` es el
+/// `Collider.layerOverridePriority` del collider.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LayerOverride {
+    pub include: u32,
+    pub exclude: u32,
+    pub priority: i32,
+}
+
+/// Decisión de un collider sobre la capa del otro, según Unity:
+/// `(matriz || include) && !exclude`. Devuelve también si el override
+/// es relevante para ESTE par (la capa del otro está en include o en
+/// exclude); un override sobre capas ajenas al par no cuenta como
+/// decisión propia al arbitrar.
+fn decision_capas(
+    capa_propia: u32,
+    capa_otra: u32,
+    override_: LayerOverride,
+    matriz_ignorada: &[u32; 32],
+) -> (bool, bool) {
+    let bit_otra = 1u32 << capa_otra;
+    let matriz_permite = matriz_ignorada[capa_propia as usize] & bit_otra == 0;
+    let incluido = override_.include & bit_otra != 0;
+    let excluido = override_.exclude & bit_otra != 0;
+    ((matriz_permite || incluido) && !excluido, incluido || excluido)
+}
+
+/// Arbitraje de par de Unity (`Collider.layerOverridePriority`):
+/// si ambos deciden igual, esa decisión; si solo uno usa override
+/// relevante para el par, manda ese; si ambos lo usan, manda la
+/// prioridad mayor; a igual prioridad, no hay contacto.
+pub fn capas_pueden_contactar(
+    capa_a: u32,
+    override_a: LayerOverride,
+    capa_b: u32,
+    override_b: LayerOverride,
+    matriz_ignorada: &[u32; 32],
+) -> bool {
+    if capa_a > 31 || capa_b > 31 {
+        return false;
+    }
+    let (decision_a, usa_a) = decision_capas(capa_a, capa_b, override_a, matriz_ignorada);
+    let (decision_b, usa_b) = decision_capas(capa_b, capa_a, override_b, matriz_ignorada);
+    if decision_a == decision_b {
+        return decision_a;
+    }
+    match (usa_a, usa_b) {
+        (true, false) => decision_a,
+        (false, true) => decision_b,
+        (true, true) => {
+            if override_a.priority > override_b.priority {
+                decision_a
+            } else if override_b.priority > override_a.priority {
+                decision_b
+            } else {
+                false
+            }
+        }
+        // Sin overrides la matriz es simétrica y las decisiones
+        // coinciden; si no coincidieran, no contactar es lo seguro.
+        (false, false) => false,
+    }
+}
+
+/// Marca de validez del override empaquetado en `Collider::user_data`
+/// (u128 libre en este motor: nadie más lo escribe en colliders).
+const CAPAS_USER_DATA_MAGIC: u128 = 1 << 96;
+
+fn empaquetar_override(override_: LayerOverride) -> u128 {
+    CAPAS_USER_DATA_MAGIC
+        | override_.include as u128
+        | (override_.exclude as u128) << 32
+        | ((override_.priority as u32) as u128) << 64
+}
+
+fn desempaquetar_override(user_data: u128) -> LayerOverride {
+    if user_data & CAPAS_USER_DATA_MAGIC == 0 {
+        return LayerOverride::default();
+    }
+    LayerOverride {
+        include: user_data as u32,
+        exclude: (user_data >> 32) as u32,
+        priority: ((user_data >> 64) as u32) as i32,
+    }
+}
+
+/// Capa de un collider desde su membership (un solo bit en la vía
+/// autorada). Membership múltiple o vacía (ragdoll, cápsula del CC)
+/// no tiene capa Unity: `None` y el par no se filtra por capas.
+fn capa_de_membership(memberships: u32) -> Option<u32> {
+    if memberships.is_power_of_two() {
+        Some(memberships.trailing_zeros())
+    } else {
+        None
+    }
+}
+
+/// Hook de Rapier que aplica la decisión de capas de Unity por par
+/// exacto (contacto sólido e intersección trigger). Los grupos de
+/// Rapier quedan como puerta gruesa (máscara base del collider); la
+/// matriz y los overrides NO se hornean en el filter, porque un
+/// filter por collider no puede expresar el arbitraje por prioridad
+/// ni dejar las consultas (raycast/overlap) fuera de la matriz, como
+/// en Unity. Solo lleva la foto de la matriz: el override efectivo
+/// viaja empaquetado en el `user_data` de cada collider.
+struct HookCapasUnity {
+    matriz_ignorada: [u32; 32],
+}
+
+impl HookCapasUnity {
+    fn par_puede_contactar(&self, context: &PairFilterContext) -> bool {
+        let (Some(c1), Some(c2)) = (
+            context.colliders.get(context.collider1),
+            context.colliders.get(context.collider2),
+        ) else {
+            return true;
+        };
+        let (Some(capa1), Some(capa2)) = (
+            capa_de_membership(c1.collision_groups().memberships.bits()),
+            capa_de_membership(c2.collision_groups().memberships.bits()),
+        ) else {
+            return true;
+        };
+        capas_pueden_contactar(
+            capa1,
+            desempaquetar_override(c1.user_data),
+            capa2,
+            desempaquetar_override(c2.user_data),
+            &self.matriz_ignorada,
+        )
+    }
+}
+
+impl PhysicsHooks for HookCapasUnity {
+    fn filter_contact_pair(&self, context: &PairFilterContext) -> Option<SolverFlags> {
+        if self.par_puede_contactar(context) {
+            Some(SolverFlags::COMPUTE_IMPULSES)
+        } else {
+            None
+        }
+    }
+
+    fn filter_intersection_pair(&self, context: &PairFilterContext) -> bool {
+        self.par_puede_contactar(context)
+    }
+}
+
 /// Rueda registrada (WheelCollider): suspensión por raycast sobre el
 /// cuerpo `body_entity`; `local` es el centro de la rueda en el
 /// espacio local de ese cuerpo.
@@ -82,13 +232,19 @@ pub struct PhysicsWorld {
     /// cuerpo sale de la penetración con vy ≈ 0), así que el límite se
     /// aplica sobre el desplazamiento por substep, no sobre la velocidad.
     depenetration_prev: std::collections::HashMap<u64, [f32; 3]>,
-    /// includeLayers por cuerpo (estilo Unity). Sin entrada = u32::MAX (todas).
+    /// includeLayers por cuerpo (Unity): capas ADICIONALES a la matriz
+    /// para todos sus colliders. Sin entrada = 0 (sin override).
     rb_include_layers: std::collections::HashMap<u64, u32>,
-    /// excludeLayers por cuerpo (estilo Unity). Sin entrada = 0 (ninguna).
+    /// excludeLayers por cuerpo (Unity). Sin entrada = 0 (ninguna).
     rb_exclude_layers: std::collections::HashMap<u64, u32>,
+    /// Layer Overrides PROPIOS de cada collider (sin la parte del
+    /// Rigidbody), clave = índice raw del ColliderHandle. El efectivo
+    /// (propio | cuerpo) se empaqueta en el `user_data` del collider
+    /// para el hook de par; ver `refresh_collider_override`.
+    collider_overrides: std::collections::HashMap<u64, LayerOverride>,
     /// Máscara base de cada collider (su cfg.mask), clave = índice raw del
-    /// ColliderHandle. Filter efectivo = base & include & !exclude del cuerpo
-    /// & !ignore_layer_matrix[capa propia] (ver `recompute_collider_filter`).
+    /// ColliderHandle. Es la puerta gruesa de grupos de Rapier; la
+    /// matriz y los overrides se deciden por par en el hook.
     layer_base_masks: std::collections::HashMap<u64, u32>,
     /// Matriz global de colisión entre capas (IgnoreLayerCollision de
     /// Unity): `ignore_layer_matrix[a]` es la máscara de capas con las que
@@ -179,6 +335,14 @@ fn apply_config(builder: ColliderBuilder, cfg: ColliderConfig) -> ColliderBuilde
         .collision_groups(groups)
         .active_events(ActiveEvents::COLLISION_EVENTS)
         .active_collision_types(rapier3d::geometry::ActiveCollisionTypes::all())
+        // El hook decide matriz + Layer Overrides por par exacto,
+        // también para intersecciones (triggers).
+        .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS | ActiveHooks::FILTER_INTERSECTION_PAIR)
+        .user_data(empaquetar_override(LayerOverride {
+            include: cfg.include_layers,
+            exclude: cfg.exclude_layers,
+            priority: cfg.layer_override_priority,
+        }))
         .sensor(cfg.is_trigger)
 }
 
@@ -265,6 +429,7 @@ impl PhysicsWorld {
             depenetration_prev: HashMap::new(),
             rb_include_layers: HashMap::new(),
             rb_exclude_layers: HashMap::new(),
+            collider_overrides: HashMap::new(),
             layer_base_masks: HashMap::new(),
             ignore_layer_matrix: [0; 32],
             material_table: MaterialTable::default(),
@@ -347,6 +512,8 @@ impl PhysicsWorld {
             self.capture_prev_transforms();
             self.capture_depenetration_prev();
             self.apply_wheels(fixed_dt);
+            // Foto de la matriz para el hook de capas de este substep.
+            let hook_capas = HookCapasUnity { matriz_ignorada: self.ignore_layer_matrix };
             #[cfg(feature = "parallel")]
             {
                 // Préstamo disjunto explícito: el closure no captura `self` entero.
@@ -379,7 +546,7 @@ impl PhysicsWorld {
                         multibody_joint_set,
                         ccd_solver,
                         None,
-                        &(),
+                        &hook_capas,
                         &*event_handler,
                     )
                 });
@@ -397,7 +564,7 @@ impl PhysicsWorld {
                 &mut self.multibody_joint_set,
                 &mut self.ccd_solver,
                 None,
-                &(),
+                &hook_capas,
                 &self.event_handler,
             );
             if _log { eprintln!("[step] pipeline {:.1}ms", _t_sub.elapsed().as_micros() as f64/1000.0); }
@@ -2985,28 +3152,38 @@ pub fn registrar_slots_colliders(
         })
     }
 
-    /// includeLayers (Unity): capas con las que el cuerpo SÍ colisiona.
-    /// Reescribe al momento el filter de TODOS sus colliders
-    /// (base & include & !exclude); el membership no cambia.
+    /// `Rigidbody.includeLayers` de Unity: capas ADICIONALES a la
+    /// matriz que todos los colliders del cuerpo pueden contactar.
+    /// Defecto 0 (sin override: manda la matriz); 0 no bloquea nada.
+    /// Se propaga al momento al override efectivo de cada collider
+    /// (también a los añadidos después, vía `register_collider_layers`)
+    /// y despierta el cuerpo para que un contacto vivo se reevalúe.
     pub fn set_include_layers(&mut self, handle: BodyHandle, mask: u32) -> bool {
         if self.get_rapier_handle(handle).is_none() {
             return false;
+        }
+        if self.rb_include_layers.get(&handle).copied().unwrap_or(0) == mask {
+            return true;
         }
         self.rb_include_layers.insert(handle, mask);
         self.apply_layer_filter(handle)
     }
 
-    /// None si el cuerpo no existe; Some(u32::MAX) por defecto.
+    /// None si el cuerpo no existe; Some(0) por defecto (Unity).
     pub fn get_include_layers(&self, handle: BodyHandle) -> Option<u32> {
         self.get_rapier_handle(handle)?;
-        Some(self.rb_include_layers.get(&handle).copied().unwrap_or(u32::MAX))
+        Some(self.rb_include_layers.get(&handle).copied().unwrap_or(0))
     }
 
-    /// excludeLayers (Unity): capas con las que el cuerpo NO colisiona.
-    /// Misma reescritura de filter que set_include_layers.
+    /// `Rigidbody.excludeLayers` de Unity: capas que ningún collider
+    /// del cuerpo contacta, aunque la matriz o el include las permitan
+    /// (excluir manda sobre incluir). Defecto 0.
     pub fn set_exclude_layers(&mut self, handle: BodyHandle, mask: u32) -> bool {
         if self.get_rapier_handle(handle).is_none() {
             return false;
+        }
+        if self.rb_exclude_layers.get(&handle).copied().unwrap_or(0) == mask {
+            return true;
         }
         self.rb_exclude_layers.insert(handle, mask);
         self.apply_layer_filter(handle)
@@ -3018,33 +3195,140 @@ pub fn registrar_slots_colliders(
         Some(self.rb_exclude_layers.get(&handle).copied().unwrap_or(0))
     }
 
-    /// include & !exclude vigente del cuerpo.
-    fn body_layer_filter(&self, handle: BodyHandle) -> u32 {
-        let include = self.rb_include_layers.get(&handle).copied().unwrap_or(u32::MAX);
-        let exclude = self.rb_exclude_layers.get(&handle).copied().unwrap_or(0);
-        include & !exclude
+    /// Handle Rapier vivo del slot (entity, index), si existe.
+    fn rapier_collider_de_slot(
+        &self,
+        entity_id: u64,
+        index: u32,
+    ) -> Option<rapier3d::geometry::ColliderHandle> {
+        let slot = self.slot_collider(entity_id, index)?;
+        self.collider_set
+            .iter()
+            .find(|(ch, _)| ch.into_raw_parts().0 as u64 == slot.handle)
+            .map(|(ch, _)| ch)
     }
 
-    /// Máscara de capas ignoradas por las capas de una membresía: la
-    /// unión de `ignore_layer_matrix[capa]` para cada bit activo.
-    fn ignore_mask_for(&self, memberships: u32) -> u32 {
-        let mut mascara = 0u32;
-        let mut bits = memberships;
-        while bits != 0 {
-            let capa = bits.trailing_zeros() as usize;
-            mascara |= self.ignore_layer_matrix[capa];
-            bits &= bits - 1;
+    /// Override propio guardado de un collider (sin la parte del
+    /// cuerpo); defecto todo cero si nunca se fijó.
+    fn override_propio(&self, ch: rapier3d::geometry::ColliderHandle) -> LayerOverride {
+        let key = ch.into_raw_parts().0 as u64;
+        self.collider_overrides.get(&key).copied().unwrap_or_default()
+    }
+
+    /// Fija el override propio de un collider y refresca su efectivo.
+    fn fijar_override_propio(
+        &mut self,
+        ch: rapier3d::geometry::ColliderHandle,
+        override_: LayerOverride,
+    ) -> bool {
+        let key = ch.into_raw_parts().0 as u64;
+        if self.override_propio(ch) == override_ {
+            return true;
         }
-        mascara
+        self.collider_overrides.insert(key, override_);
+        self.refresh_collider_override(ch);
+        // Despierta todo: el otro cuerpo del par puede estar dormido
+        // (p. ej. cambiar la prioridad del suelo bajo una bola en
+        // reposo) y el par debe reevaluarse en el siguiente substep.
+        for (_, rb) in self.rigid_body_set.iter_mut() {
+            rb.wake_up(true);
+        }
+        true
     }
 
-    /// Recalcula el filter de UN collider desde sus ingredientes:
-    /// base (cfg.mask registrada; si no hay registro, el filter actual
-    /// pasa a ser la base, para no estrechar sobre lo ya estrechado)
-    /// & include/exclude de su cuerpo & !matriz de capas ignoradas de
-    /// su capa propia. Si el cuerpo tiene detectCollisions desactivado,
-    /// el filter queda a NONE (nadie resucita colisiones reescribiendo
-    /// capas: la restauración de detect vuelve a pasar por aquí).
+    /// `Collider.includeLayers` del collider (entity, index):
+    /// `INDICE_MESH_COLLIDER` para el Mesh Collider. false si el slot
+    /// no existe (entidad sin colliders registrados).
+    pub fn set_collider_include_layers(&mut self, entity_id: u64, index: u32, mask: u32) -> bool {
+        let Some(ch) = self.rapier_collider_de_slot(entity_id, index) else {
+            return false;
+        };
+        let mut override_ = self.override_propio(ch);
+        override_.include = mask;
+        self.fijar_override_propio(ch, override_)
+    }
+
+    /// None si el slot no existe; Some(0) por defecto (Unity).
+    pub fn get_collider_include_layers(&self, entity_id: u64, index: u32) -> Option<u32> {
+        let ch = self.rapier_collider_de_slot(entity_id, index)?;
+        Some(self.override_propio(ch).include)
+    }
+
+    /// `Collider.excludeLayers` del collider (entity, index).
+    pub fn set_collider_exclude_layers(&mut self, entity_id: u64, index: u32, mask: u32) -> bool {
+        let Some(ch) = self.rapier_collider_de_slot(entity_id, index) else {
+            return false;
+        };
+        let mut override_ = self.override_propio(ch);
+        override_.exclude = mask;
+        self.fijar_override_propio(ch, override_)
+    }
+
+    /// None si el slot no existe; Some(0) por defecto.
+    pub fn get_collider_exclude_layers(&self, entity_id: u64, index: u32) -> Option<u32> {
+        let ch = self.rapier_collider_de_slot(entity_id, index)?;
+        Some(self.override_propio(ch).exclude)
+    }
+
+    /// `Collider.layerOverridePriority` del collider (entity, index).
+    pub fn set_collider_layer_override_priority(
+        &mut self,
+        entity_id: u64,
+        index: u32,
+        priority: i32,
+    ) -> bool {
+        let Some(ch) = self.rapier_collider_de_slot(entity_id, index) else {
+            return false;
+        };
+        let mut override_ = self.override_propio(ch);
+        override_.priority = priority;
+        self.fijar_override_propio(ch, override_)
+    }
+
+    /// None si el slot no existe; Some(0) por defecto (Unity).
+    pub fn get_collider_layer_override_priority(
+        &self,
+        entity_id: u64,
+        index: u32,
+    ) -> Option<i32> {
+        let ch = self.rapier_collider_de_slot(entity_id, index)?;
+        Some(self.override_propio(ch).priority)
+    }
+
+    /// Reempaqueta en el `user_data` del collider su override
+    /// EFECTIVO: propio | Rigidbody (include y exclude por unión; la
+    /// prioridad es solo del collider, como en Unity).
+    fn refresh_collider_override(&mut self, ch: rapier3d::geometry::ColliderHandle) {
+        let propio = self.override_propio(ch);
+        let body_handle = self
+            .collider_set
+            .get(ch)
+            .and_then(|c| c.parent())
+            .and_then(|p| self.handle_lookup.get(&p).copied());
+        let (rb_include, rb_exclude) = match body_handle {
+            Some(h) => (
+                self.rb_include_layers.get(&h).copied().unwrap_or(0),
+                self.rb_exclude_layers.get(&h).copied().unwrap_or(0),
+            ),
+            None => (0, 0),
+        };
+        let efectivo = LayerOverride {
+            include: propio.include | rb_include,
+            exclude: propio.exclude | rb_exclude,
+            priority: propio.priority,
+        };
+        if let Some(collider) = self.collider_set.get_mut(ch) {
+            collider.user_data = empaquetar_override(efectivo);
+        }
+    }
+
+    /// Recalcula la puerta gruesa de grupos de UN collider: filter =
+    /// base (cfg.mask registrada; si no hay registro, el filter
+    /// actual pasa a ser la base). La matriz y los overrides no van
+    /// en el filter: los decide el hook por par, así las consultas
+    /// (raycast/overlap) no heredan la matriz, como en Unity. Si el
+    /// cuerpo tiene detectCollisions desactivado, el filter queda a
+    /// NONE (nadie resucita colisiones reescribiendo capas).
     fn recompute_collider_filter(&mut self, ch: rapier3d::geometry::ColliderHandle) {
         let Some((groups, parent)) = self
             .collider_set
@@ -3062,23 +3346,19 @@ pub fn registrar_slots_colliders(
         let detect_off = body_handle
             .map(|h| self.detect_disabled.contains_key(&h))
             .unwrap_or(false);
-        let filter = if detect_off {
-            0
-        } else {
-            let body_filter = body_handle
-                .map(|h| self.body_layer_filter(h))
-                .unwrap_or(u32::MAX);
-            base & body_filter & !self.ignore_mask_for(groups.memberships.bits())
-        };
+        let filter = if detect_off { 0 } else { base };
         if let Some(collider) = self.collider_set.get_mut(ch) {
             collider.set_collision_groups(InteractionGroups::new(
                 groups.memberships,
                 Group::from_bits_truncate(filter),
             ));
         }
+        self.refresh_collider_override(ch);
     }
 
-    /// Reescribe el filter de todos los colliders del cuerpo.
+    /// Refresca el override efectivo de todos los colliders del
+    /// cuerpo y lo despierta (un contacto vivo debe reevaluarse con
+    /// las capas nuevas en el siguiente substep).
     fn apply_layer_filter(&mut self, handle: BodyHandle) -> bool {
         let Some((rapier, _)) = self.get_rapier_handle(handle) else {
             return false;
@@ -3090,21 +3370,23 @@ pub fn registrar_slots_colliders(
         for ch in colliders {
             self.recompute_collider_filter(ch);
         }
+        for (_, rb) in self.rigid_body_set.iter_mut() {
+            rb.wake_up(true);
+        }
         true
     }
 
-    /// Registra la base de un collider recién insertado (su filter actual,
-    /// que es el cfg.mask aplicado) y le aplica el filtro vigente (capas
-    /// include/exclude de su cuerpo + matriz global). Devuelve el raw u64
-    /// del handle.
+    /// Registra un collider recién insertado: su base (cfg.mask), su
+    /// override propio (el que `apply_config` empaquetó en user_data;
+    /// sin marca = sin override) y su efectivo con la parte del
+    /// cuerpo ya vigente. Devuelve el raw u64 del handle.
     fn register_collider_layers(&mut self, collider_handle: rapier3d::prelude::ColliderHandle) -> u64 {
         let key = collider_handle.into_raw_parts().0 as u64;
-        if let Some(groups) = self
-            .collider_set
-            .get(collider_handle)
-            .map(|c| c.collision_groups())
-        {
-            self.layer_base_masks.insert(key, groups.filter.bits());
+        if let Some(collider) = self.collider_set.get(collider_handle) {
+            self.layer_base_masks
+                .insert(key, collider.collision_groups().filter.bits());
+            let propio = desempaquetar_override(collider.user_data);
+            self.collider_overrides.insert(key, propio);
         }
         self.recompute_collider_filter(collider_handle);
         key
@@ -3134,11 +3416,16 @@ pub fn registrar_slots_colliders(
     }
 
     /// IgnoreLayerCollision de Unity: marca (o desmarca) el par de
-    /// capas como ignorado, en ambos sentidos, y re-aplica el filter
-    /// de TODOS los colliders del mundo. Capas fuera de 0..=31 = false.
+    /// capas como ignorado, en ambos sentidos. La matriz la lee el
+    /// hook de par en cada substep; se despiertan los cuerpos para
+    /// que los contactos vivos se reevalúen. Capas fuera de 0..=31
+    /// devuelve false.
     pub fn set_ignore_layer_collision(&mut self, a: u32, b: u32, ignore: bool) -> bool {
         if a > 31 || b > 31 {
             return false;
+        }
+        if self.get_ignore_layer_collision(a, b) == ignore {
+            return true;
         }
         if ignore {
             self.ignore_layer_matrix[a as usize] |= 1u32 << b;
@@ -3147,10 +3434,8 @@ pub fn registrar_slots_colliders(
             self.ignore_layer_matrix[a as usize] &= !(1u32 << b);
             self.ignore_layer_matrix[b as usize] &= !(1u32 << a);
         }
-        let handles: Vec<rapier3d::geometry::ColliderHandle> =
-            self.collider_set.iter().map(|(h, _)| h).collect();
-        for ch in handles {
-            self.recompute_collider_filter(ch);
+        for (_, rb) in self.rigid_body_set.iter_mut() {
+            rb.wake_up(true);
         }
         true
     }
@@ -3328,6 +3613,17 @@ pub fn registrar_slots_colliders(
             self.handle_lookup.remove(&rapier_handle);
             self.olvidar_slots_colliders(entity_id);
             self.mprops_override.remove(&body_handle);
+            // Capas: sin limpieza, un collider nuevo que reutilice el
+            // índice raw heredaría override/base del muerto.
+            self.rb_include_layers.remove(&body_handle);
+            self.rb_exclude_layers.remove(&body_handle);
+            if let Some(rb) = self.rigid_body_set.get(rapier_handle) {
+                for ch in rb.colliders() {
+                    let key = ch.into_raw_parts().0 as u64;
+                    self.collider_overrides.remove(&key);
+                    self.layer_base_masks.remove(&key);
+                }
+            }
             self.rigid_body_set.remove(
                 rapier_handle,
                 &mut self.island_manager,
@@ -5336,12 +5632,25 @@ mod tests {
         ));
     }
 
+    /// Decisión de capas del par según el hook: capas desde el
+    /// membership y override efectivo desde el user_data empaquetado.
     fn colisionan_rb3(world: &PhysicsWorld, a: BodyHandle, b: BodyHandle) -> bool {
-        grupos_rb3(world, a, 0).test(grupos_rb3(world, b, 0))
+        let override_de = |h: BodyHandle| {
+            let (rapier, _) = world.get_rapier_handle(h).expect("cuerpo");
+            let ch = world.rigid_body_set[rapier].colliders()[0];
+            desempaquetar_override(world.collider_set[ch].user_data)
+        };
+        capas_pueden_contactar(
+            grupos_rb3(world, a, 0).memberships.bits().trailing_zeros(),
+            override_de(a),
+            grupos_rb3(world, b, 0).memberships.bits().trailing_zeros(),
+            override_de(b),
+            &world.ignore_layer_matrix,
+        )
     }
 
     #[test]
-    fn rb3_include_layers_solo_colisiona_con_capas_incluidas() {
+    fn rb3_include_layers_es_adicional_a_la_matriz_no_lista_blanca() {
         let (mut world, _) = mundo_con_suelo();
         let a = world.create_rigid_body(9101, BodyType::Dynamic, [0.0, 2.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
         let b = world.create_rigid_body(9102, BodyType::Dynamic, [2.0, 2.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
@@ -5349,12 +5658,17 @@ mod tests {
         caja_en_capa_rb3(&mut world, a, 1);
         caja_en_capa_rb3(&mut world, b, 2);
         caja_en_capa_rb3(&mut world, c, 3);
-        assert!(colisionan_rb3(&world, a, c));
-        assert!(world.set_include_layers(a, 1u32 << 2));
+        // La matriz prohíbe 1-3; include=0 (defecto) no añade nada.
+        assert!(world.set_ignore_layer_collision(1, 3, true));
         assert!(colisionan_rb3(&world, a, b));
         assert!(!colisionan_rb3(&world, a, c));
+        // include añade la capa 3 pese a la matriz y NO bloquea la 2:
+        // en Unity includeLayers no es una lista blanca.
+        assert!(world.set_include_layers(a, 1u32 << 3));
+        assert!(colisionan_rb3(&world, a, c));
+        assert!(colisionan_rb3(&world, a, b));
         assert_eq!(grupos_rb3(&world, a, 0).memberships.bits(), 1u32 << 1);
-        assert_eq!(world.get_include_layers(a), Some(1u32 << 2));
+        assert_eq!(world.get_include_layers(a), Some(1u32 << 3));
     }
 
     #[test]
@@ -5380,11 +5694,19 @@ mod tests {
         assert!(world.set_exclude_layers(a, 1u32 << 2));
         assert!(world.set_exclude_layers(a, 1u32 << 2));
         assert!(!colisionan_rb3(&world, a, b));
-        // Un collider añadido después nace ya filtrado.
+        // Un collider añadido después nace ya con el override efectivo
+        // del cuerpo (exclude capa 2 en su user_data); su filter de
+        // grupos sigue siendo la base, la decisión va en el hook.
         world
             .attach_box_collider(a, [0.25, 0.25, 0.25], &PhysicsMaterial { dynamic_friction: 0.5, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "")
             .expect("collider");
-        assert_eq!(grupos_rb3(&world, a, 1).filter.bits(), !(1u32 << 2));
+        let (rapier, _) = world.get_rapier_handle(a).expect("cuerpo");
+        let ch = world.rigid_body_set[rapier].colliders()[1];
+        assert_eq!(
+            desempaquetar_override(world.collider_set[ch].user_data).exclude,
+            1u32 << 2
+        );
+        assert_eq!(grupos_rb3(&world, a, 1).filter.bits(), u32::MAX);
         assert!(world.set_exclude_layers(a, 0));
         assert!(colisionan_rb3(&world, a, b));
         assert_eq!(grupos_rb3(&world, a, 0).filter.bits(), u32::MAX);
@@ -5399,7 +5721,8 @@ mod tests {
         assert_eq!(world.get_include_layers(u64::MAX), None);
         assert_eq!(world.get_exclude_layers(u64::MAX), None);
         let a = world.create_rigid_body(9131, BodyType::Dynamic, [0.0, 2.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
-        assert_eq!(world.get_include_layers(a), Some(u32::MAX));
+        // Defectos Unity: sin override en ningún sentido.
+        assert_eq!(world.get_include_layers(a), Some(0));
         assert_eq!(world.get_exclude_layers(a), Some(0));
     }
 
@@ -5757,10 +6080,10 @@ fn capas_cruzadas_no_colisionan_entre_si() {
     // Dos esferas dinámicas en la MISMA posición, en capas que se ignoran mutuamente.
     // Ambas ven la capa 0 (suelo) porque el bit 0 sigue puesto.
     let bh2 = world.create_rigid_body(2, BodyType::Dynamic, [0.0, 3.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
-    world.attach_sphere_collider_with_config(bh2, 0.5, &PhysicsMaterial { dynamic_friction: 0.7, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 1, mask: !(1u32 << 2), is_trigger: false }, );
+    world.attach_sphere_collider_with_config(bh2, 0.5, &PhysicsMaterial { dynamic_friction: 0.7, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 1, mask: !(1u32 << 2), is_trigger: false, ..ColliderConfig::default() }, );
 
     let bh3 = world.create_rigid_body(3, BodyType::Dynamic, [0.0, 3.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
-    world.attach_sphere_collider_with_config(bh3, 0.5, &PhysicsMaterial { dynamic_friction: 0.7, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 2u8, mask: !(1u32 << 1), is_trigger: false }, );
+    world.attach_sphere_collider_with_config(bh3, 0.5, &PhysicsMaterial { dynamic_friction: 0.7, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 2u8, mask: !(1u32 << 1), is_trigger: false, ..ColliderConfig::default() }, );
 
     // Dejar caer ambas hasta que reposen.
     for _ in 0..240 {
@@ -5792,7 +6115,7 @@ fn trigger_no_bloquea_y_genera_eventos() {
 
     // Caja sensor estática (entidad 4): no debe bloquear.
     let sensor = world.create_rigid_body(4, BodyType::Static, [0.0, 2.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
-    world.attach_box_collider_with_config(sensor, [1.0, 1.0, 1.0], &PhysicsMaterial { dynamic_friction: 0.7, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: true }, );
+    world.attach_box_collider_with_config(sensor, [1.0, 1.0, 1.0], &PhysicsMaterial { dynamic_friction: 0.7, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: true, ..ColliderConfig::default() }, );
 
     // Esfera dinámica que atraviesa el sensor (entidad 5).
     let sphere = world.create_rigid_body(5, BodyType::Dynamic, [0.0, 5.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
@@ -5968,10 +6291,10 @@ fn cast_ray_masked_respeta_mascara() {
     let mut world = PhysicsWorld::new();
 
     let bh_capa0 = world.create_rigid_body(1, BodyType::Static, [0.0, 0.0, 5.0], [0.0, 0.0, 0.0, 1.0]);
-    world.attach_sphere_collider_with_config(bh_capa0, 0.5, &PhysicsMaterial { dynamic_friction: 0.5, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: false }, );
+    world.attach_sphere_collider_with_config(bh_capa0, 0.5, &PhysicsMaterial { dynamic_friction: 0.5, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: false, ..ColliderConfig::default() }, );
 
     let bh_capa1 = world.create_rigid_body(2, BodyType::Static, [0.0, 0.0, 10.0], [0.0, 0.0, 0.0, 1.0]);
-    world.attach_sphere_collider_with_config(bh_capa1, 0.5, &PhysicsMaterial { dynamic_friction: 0.5, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 1, mask: u32::MAX, is_trigger: false }, );
+    world.attach_sphere_collider_with_config(bh_capa1, 0.5, &PhysicsMaterial { dynamic_friction: 0.5, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 1, mask: u32::MAX, is_trigger: false, ..ColliderConfig::default() }, );
 
     // Máscara que solo incluye la capa 1 (bit 1): debe impactar la esfera lejana,
     // ignorando la cercana que está en capa 0.
@@ -6023,7 +6346,7 @@ fn convex_hull_sostiene_como_caja() {
     ];
 
     let bh_suelo = world.create_rigid_body(1, BodyType::Static, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
-    let collider = world.attach_convex_collider(bh_suelo, &puntos_caja, &PhysicsMaterial { dynamic_friction: 0.5, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: false }, );
+    let collider = world.attach_convex_collider(bh_suelo, &puntos_caja, &PhysicsMaterial { dynamic_friction: 0.5, bounciness: 0.0, ..PhysicsMaterial::PROJECT_DEFAULT }, "", ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: false, ..ColliderConfig::default() }, );
     assert!(collider.is_some());
 
     let bh_esfera = world.create_rigid_body(2, BodyType::Dynamic, [0.0, 5.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
@@ -7049,6 +7372,7 @@ fn convex_hull_sostiene_como_caja() {
                     layer: capa as u8,
                     mask: u32::MAX,
                     is_trigger: false,
+                    ..ColliderConfig::default()
                 },
             )
             .expect("collider caja");
@@ -7108,7 +7432,7 @@ fn convex_hull_sostiene_como_caja() {
                 [10.0, 0.5, 10.0],
                 &PhysicsMaterial::PROJECT_DEFAULT,
                 "",
-                ColliderConfig { layer: 2u8, mask: u32::MAX, is_trigger: false },
+                ColliderConfig { layer: 2u8, mask: u32::MAX, is_trigger: false, ..ColliderConfig::default() },
             )
             .expect("collider suelo");
         let caja = caja_en_capa(&mut world, 20, true, [0.0, 2.0, 0.0], 1);
@@ -7127,7 +7451,7 @@ fn convex_hull_sostiene_como_caja() {
                 [10.0, 0.5, 10.0],
                 &PhysicsMaterial::PROJECT_DEFAULT,
                 "",
-                ColliderConfig { layer: 2u8, mask: u32::MAX, is_trigger: false },
+                ColliderConfig { layer: 2u8, mask: u32::MAX, is_trigger: false, ..ColliderConfig::default() },
             )
             .expect("collider suelo");
         let caja2 = caja_en_capa(&mut world2, 20, true, [0.0, 2.0, 0.0], 1);
@@ -7203,7 +7527,7 @@ fn convex_hull_sostiene_como_caja() {
         let bt = crear_cuerpo(&mut world, 1, false, [0.0, 0.0, 5.0]);
         world.attach_box_collider_with_config(bt, [0.5, 0.5, 0.5],
             &PhysicsMaterial::PROJECT_DEFAULT, "",
-            ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: true }).expect("trigger");
+            ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: true, ..ColliderConfig::default() }).expect("trigger");
         caja_en_capa(&mut world, 2, false, [0.0, 0.0, 10.0], 0);
         let o = [0.0, 0.0, 0.0]; let d = [0.0, 0.0, 1.0];
         // Sin triggers: gana el sólido; con triggers: el trigger.
@@ -7235,7 +7559,7 @@ fn convex_hull_sostiene_como_caja() {
         let verts = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
         world.attach_trimesh_collider(body, &verts, &[[0, 1, 2]],
             &PhysicsMaterial::PROJECT_DEFAULT, "",
-            ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: false }).expect("trimesh");
+            ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: false, ..ColliderConfig::default() }).expect("trimesh");
         let o = [0.0, 0.0, 0.0]; let d = [0.0, 0.0, 1.0];
         let sin = world.cast_ray_masked_opts(o, d, 100.0, u32::MAX, 0,
             QueryOptions { hit_triggers: false, hit_backfaces: false });

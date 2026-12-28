@@ -57,10 +57,15 @@ namespace GlassEngine.Core.Scripts
             // Datos con defectos Unity y capas ida/vuelta.
             col.includeLayers = 1 << 3;
             col.excludeLayers = 1 << 5;
+            col.layerOverridePriority = 3;
+            // Relectura por otro envoltorio: el valor vive en el
+            // nativo, no en este objeto C#.
+            var col2 = caja.GetComponent<BoxCollider>();
             Resultado("datosCollider",
                 col.contactOffset == 0.01f && !col.providesContacts &&
-                (int)col.includeLayers == 8 && (int)col.excludeLayers == 32,
-                $"offset={col.contactOffset} inc={(int)col.includeLayers} exc={(int)col.excludeLayers}");
+                (int)col2.includeLayers == 8 && (int)col2.excludeLayers == 32 &&
+                col2.layerOverridePriority == 3,
+                $"offset={col.contactOffset} inc={(int)col2.includeLayers} exc={(int)col2.excludeLayers} pri={col2.layerOverridePriority}");
 
             // ClosestPoint exacto en esfera y clamp en caja.
             var esfera = gameObject.AddComponent<SphereCollider>();

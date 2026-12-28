@@ -370,6 +370,116 @@ pub unsafe extern "C" fn glass_collider_get_material(entity_id: u64, index: u32)
     0
 }
 
+/// `Collider.includeLayers` del collider `index` de la entidad
+/// (`u32::MAX` = Mesh Collider). 1 si el slot existe, 0 si no.
+///
+/// # Safety
+/// No recibe punteros; `entity_id` e `index` solo se leen contra el mundo global.
+#[no_mangle]
+pub unsafe extern "C" fn glass_collider_set_include_layers(entity_id: u64, index: u32, mask: u32) -> i32 {
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            return i32::from(world.set_collider_include_layers(entity_id, index, mask));
+        }
+    }
+    0
+}
+
+/// includeLayers propio del collider extendido a i64 (conserva el
+/// bit 31). -1 si el slot no existe.
+///
+/// # Safety
+/// No recibe punteros; `entity_id` e `index` solo se leen contra el mundo global.
+#[no_mangle]
+pub unsafe extern "C" fn glass_collider_get_include_layers(entity_id: u64, index: u32) -> i64 {
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(world) = sys.lock() {
+            return world
+                .get_collider_include_layers(entity_id, index)
+                .map_or(-1, i64::from);
+        }
+    }
+    -1
+}
+
+/// `Collider.excludeLayers` del collider `index`. 1 si existe, 0 si no.
+///
+/// # Safety
+/// No recibe punteros; `entity_id` e `index` solo se leen contra el mundo global.
+#[no_mangle]
+pub unsafe extern "C" fn glass_collider_set_exclude_layers(entity_id: u64, index: u32, mask: u32) -> i32 {
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            return i32::from(world.set_collider_exclude_layers(entity_id, index, mask));
+        }
+    }
+    0
+}
+
+/// excludeLayers propio del collider extendido a i64. -1 si no existe.
+///
+/// # Safety
+/// No recibe punteros; `entity_id` e `index` solo se leen contra el mundo global.
+#[no_mangle]
+pub unsafe extern "C" fn glass_collider_get_exclude_layers(entity_id: u64, index: u32) -> i64 {
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(world) = sys.lock() {
+            return world
+                .get_collider_exclude_layers(entity_id, index)
+                .map_or(-1, i64::from);
+        }
+    }
+    -1
+}
+
+/// `Collider.layerOverridePriority` del collider `index`.
+/// 1 si existe, 0 si no.
+///
+/// # Safety
+/// No recibe punteros; `entity_id` e `index` solo se leen contra el mundo global.
+#[no_mangle]
+pub unsafe extern "C" fn glass_collider_set_layer_override_priority(
+    entity_id: u64,
+    index: u32,
+    priority: i32,
+) -> i32 {
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(mut world) = sys.lock() {
+            return i32::from(
+                world.set_collider_layer_override_priority(entity_id, index, priority),
+            );
+        }
+    }
+    0
+}
+
+/// layerOverridePriority del collider en `out`. 1 si existe, 0 si no
+/// (o si `out` es nulo).
+///
+/// # Safety
+/// `out` debe ser nulo o apuntar a un `i32` escribible.
+#[no_mangle]
+pub unsafe extern "C" fn glass_collider_get_layer_override_priority(
+    entity_id: u64,
+    index: u32,
+    out: *mut i32,
+) -> i32 {
+    if out.is_null() {
+        return 0;
+    }
+    if let Some(sys) = get_global_physics_world() {
+        if let Ok(world) = sys.lock() {
+            if let Some(priority) = world.get_collider_layer_override_priority(entity_id, index) {
+                // SAFETY: `out` no nulo; el llamador garantiza que
+                // apunta a un i32 escribible (contrato de la FFI).
+                unsafe { *out = priority };
+                return 1;
+            }
+        }
+    }
+    0
+}
+
 #[no_mangle]
 pub extern "C" fn glass_physics_apply_impulse(
     body_handle: BodyHandle,

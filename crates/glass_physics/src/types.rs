@@ -217,11 +217,23 @@ pub type ColliderHandle = u64;
 
 /// Configuración de grupos y sensor de un collider (Fase 1): capa propia
 /// (0..31), máscara de capas con las que interactúa y si es trigger.
+/// `include_layers`/`exclude_layers`/`layer_override_priority` son los
+/// Layer Overrides de Unity por collider: capas ADICIONALES a la matriz
+/// de colisión (defecto 0 = sin override, la matriz decide), excluidas
+/// tras incluir, y prioridad ante decisiones en conflicto entre los dos
+/// colliders del par. No son una lista blanca: `include_layers = 0`
+/// no bloquea nada por sí solo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColliderConfig {
     pub layer: u8,
     pub mask: u32,
     pub is_trigger: bool,
+    #[serde(default)]
+    pub include_layers: u32,
+    #[serde(default)]
+    pub exclude_layers: u32,
+    #[serde(default)]
+    pub layer_override_priority: i32,
 }
 
 impl Default for ColliderConfig {
@@ -230,6 +242,9 @@ impl Default for ColliderConfig {
             layer: 0,
             mask: u32::MAX,
             is_trigger: false,
+            include_layers: 0,
+            exclude_layers: 0,
+            layer_override_priority: 0,
         }
     }
 }

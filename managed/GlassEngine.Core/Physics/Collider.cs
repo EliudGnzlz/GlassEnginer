@@ -23,6 +23,71 @@ public sealed class Collider
     public ulong EntityId { get; internal set; }
     public uint Index { get; internal set; }
 
+    private uint _includeLayers;
+    private uint _excludeLayers;
+    private int _layerOverridePriority;
+
+    /// <summary>Capas adicionales a la matriz que este collider puede
+    /// contactar (Unity Collider.includeLayers). Defecto 0.</summary>
+    public uint IncludeLayers
+    {
+        get
+        {
+            if (EntityId != 0)
+            {
+                long v = RuntimeBridge.ColliderGetIncludeLayers(EntityId, Index);
+                if (v >= 0) _includeLayers = (uint)v;
+            }
+            return _includeLayers;
+        }
+        set
+        {
+            _includeLayers = value;
+            if (EntityId != 0)
+                RuntimeBridge.ColliderSetIncludeLayers(EntityId, Index, value);
+        }
+    }
+
+    /// <summary>Capas que este collider no contacta (Unity
+    /// Collider.excludeLayers; manda sobre el include). Defecto 0.</summary>
+    public uint ExcludeLayers
+    {
+        get
+        {
+            if (EntityId != 0)
+            {
+                long v = RuntimeBridge.ColliderGetExcludeLayers(EntityId, Index);
+                if (v >= 0) _excludeLayers = (uint)v;
+            }
+            return _excludeLayers;
+        }
+        set
+        {
+            _excludeLayers = value;
+            if (EntityId != 0)
+                RuntimeBridge.ColliderSetExcludeLayers(EntityId, Index, value);
+        }
+    }
+
+    /// <summary>Prioridad ante decisiones de capas en conflicto
+    /// (Unity Collider.layerOverridePriority). Defecto 0.</summary>
+    public int LayerOverridePriority
+    {
+        get
+        {
+            if (EntityId != 0 && RuntimeBridge.ColliderGetLayerOverridePriority(
+                    EntityId, Index, out int priority))
+                _layerOverridePriority = priority;
+            return _layerOverridePriority;
+        }
+        set
+        {
+            _layerOverridePriority = value;
+            if (EntityId != 0)
+                RuntimeBridge.ColliderSetLayerOverridePriority(EntityId, Index, value);
+        }
+    }
+
     public PhysicsMaterial sharedMaterial
     {
         get

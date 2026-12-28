@@ -365,6 +365,26 @@ public delegate int ColliderSetSharedMaterialDelegate(ulong entityId, uint index
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate uint ColliderGetMaterialDelegate(ulong entityId, uint index);
 
+// Layer Overrides por collider (.144): espejo de glass_collider_*_layers
+// y glass_collider_*_layer_override_priority (entidad, índice).
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ColliderSetIncludeLayersDelegate(ulong entityId, uint index, uint mask);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate long ColliderGetIncludeLayersDelegate(ulong entityId, uint index);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ColliderSetExcludeLayersDelegate(ulong entityId, uint index, uint mask);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate long ColliderGetExcludeLayersDelegate(ulong entityId, uint index);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ColliderSetLayerOverridePriorityDelegate(ulong entityId, uint index, int priority);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int ColliderGetLayerOverridePriorityDelegate(ulong entityId, uint index, out int priority);
+
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int CharacterRaycastDelegate(ulong entityId, float ox, float oy, float oz, float dx, float dy, float dz, float maxDist, out float dist, [In, Out] float[] point, [In, Out] float[] normal);
 

@@ -34,6 +34,7 @@ fn mundo_con_muro_capa2() -> PhysicsWorld {
             layer: 2,
             mask: u32::MAX,
             is_trigger: false,
+            ..ColliderConfig::default()
         }, );
     w
 }

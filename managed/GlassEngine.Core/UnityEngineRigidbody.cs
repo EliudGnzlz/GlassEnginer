@@ -502,7 +502,7 @@ namespace UnityEngine
         }
 
         private int _excludeLayers;
-        private int _includeLayers = -1;
+        private int _includeLayers;
 
         public LayerMask excludeLayers
         {
@@ -528,7 +528,7 @@ namespace UnityEngine
                 ulong h = Handle;
                 if (h == 0) return new LayerMask { value = _includeLayers };
                 long v = RuntimeBridge.GetIncludeLayers(h);
-                return new LayerMask { value = v < 0 ? -1 : (int)(uint)v };
+                return new LayerMask { value = v < 0 ? 0 : (int)(uint)v };
             }
             set
             {

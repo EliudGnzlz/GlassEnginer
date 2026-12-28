@@ -134,6 +134,13 @@ public static class RuntimeBridge
     private static GetColliderShapeDelegate? _getColliderShape;
     private static SetWheelDriveDelegate? _setWheelDrive;
     private static GetWheelInfoDelegate? _getWheelInfo;
+    // .144: Layer Overrides por collider.
+    private static ColliderSetIncludeLayersDelegate? _colliderSetIncludeLayers;
+    private static ColliderGetIncludeLayersDelegate? _colliderGetIncludeLayers;
+    private static ColliderSetExcludeLayersDelegate? _colliderSetExcludeLayers;
+    private static ColliderGetExcludeLayersDelegate? _colliderGetExcludeLayers;
+    private static ColliderSetLayerOverridePriorityDelegate? _colliderSetLayerOverridePriority;
+    private static ColliderGetLayerOverridePriorityDelegate? _colliderGetLayerOverridePriority;
     private static AttachCapsuleColliderDelegate? _attachCapsuleCollider;
     private static AttachCylinderColliderDelegate? _attachCylinderCollider;
     private static SetMassDelegate? _setMass;
@@ -688,6 +695,13 @@ public static class RuntimeBridge
         // AL FINAL (vehículos): drive/info de WheelCollider.
         public IntPtr SetWheelDrive;
         public IntPtr GetWheelInfo;
+        // AL FINAL (.144): Layer Overrides por collider.
+        public IntPtr ColliderSetIncludeLayers;
+        public IntPtr ColliderGetIncludeLayers;
+        public IntPtr ColliderSetExcludeLayers;
+        public IntPtr ColliderGetExcludeLayers;
+        public IntPtr ColliderSetLayerOverridePriority;
+        public IntPtr ColliderGetLayerOverridePriority;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitPhysicsBridge")]
@@ -811,6 +825,18 @@ public static class RuntimeBridge
             _setWheelDrive = Marshal.GetDelegateForFunctionPointer<SetWheelDriveDelegate>(callbacks->SetWheelDrive);
         if (callbacks->GetWheelInfo != IntPtr.Zero)
             _getWheelInfo = Marshal.GetDelegateForFunctionPointer<GetWheelInfoDelegate>(callbacks->GetWheelInfo);
+        if (callbacks->ColliderSetIncludeLayers != IntPtr.Zero)
+            _colliderSetIncludeLayers = Marshal.GetDelegateForFunctionPointer<ColliderSetIncludeLayersDelegate>(callbacks->ColliderSetIncludeLayers);
+        if (callbacks->ColliderGetIncludeLayers != IntPtr.Zero)
+            _colliderGetIncludeLayers = Marshal.GetDelegateForFunctionPointer<ColliderGetIncludeLayersDelegate>(callbacks->ColliderGetIncludeLayers);
+        if (callbacks->ColliderSetExcludeLayers != IntPtr.Zero)
+            _colliderSetExcludeLayers = Marshal.GetDelegateForFunctionPointer<ColliderSetExcludeLayersDelegate>(callbacks->ColliderSetExcludeLayers);
+        if (callbacks->ColliderGetExcludeLayers != IntPtr.Zero)
+            _colliderGetExcludeLayers = Marshal.GetDelegateForFunctionPointer<ColliderGetExcludeLayersDelegate>(callbacks->ColliderGetExcludeLayers);
+        if (callbacks->ColliderSetLayerOverridePriority != IntPtr.Zero)
+            _colliderSetLayerOverridePriority = Marshal.GetDelegateForFunctionPointer<ColliderSetLayerOverridePriorityDelegate>(callbacks->ColliderSetLayerOverridePriority);
+        if (callbacks->ColliderGetLayerOverridePriority != IntPtr.Zero)
+            _colliderGetLayerOverridePriority = Marshal.GetDelegateForFunctionPointer<ColliderGetLayerOverridePriorityDelegate>(callbacks->ColliderGetLayerOverridePriority);
         if (callbacks->CharacterSetMinMoveDistance != IntPtr.Zero)
             _characterSetMinMoveDistance = Marshal.GetDelegateForFunctionPointer<CharacterSetMinMoveDistanceDelegate>(callbacks->CharacterSetMinMoveDistance);
         if (callbacks->CharacterGetMinMoveDistance != IntPtr.Zero)
@@ -5538,6 +5564,45 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         {
             if (_colliderGetMaterial == null) return 0;
             return _colliderGetMaterial(entityId, index);
+        }
+
+        // Layer Overrides por collider (.144). Máscaras en long con
+        // -1 = sin puente o slot inexistente, como las del Rigidbody.
+        public static bool ColliderSetIncludeLayers(ulong entityId, uint index, uint mask)
+        {
+            if (_colliderSetIncludeLayers == null) return false;
+            return _colliderSetIncludeLayers(entityId, index, mask) != 0;
+        }
+
+        public static long ColliderGetIncludeLayers(ulong entityId, uint index)
+        {
+            if (_colliderGetIncludeLayers == null) return -1;
+            return _colliderGetIncludeLayers(entityId, index);
+        }
+
+        public static bool ColliderSetExcludeLayers(ulong entityId, uint index, uint mask)
+        {
+            if (_colliderSetExcludeLayers == null) return false;
+            return _colliderSetExcludeLayers(entityId, index, mask) != 0;
+        }
+
+        public static long ColliderGetExcludeLayers(ulong entityId, uint index)
+        {
+            if (_colliderGetExcludeLayers == null) return -1;
+            return _colliderGetExcludeLayers(entityId, index);
+        }
+
+        public static bool ColliderSetLayerOverridePriority(ulong entityId, uint index, int priority)
+        {
+            if (_colliderSetLayerOverridePriority == null) return false;
+            return _colliderSetLayerOverridePriority(entityId, index, priority) != 0;
+        }
+
+        public static bool ColliderGetLayerOverridePriority(ulong entityId, uint index, out int priority)
+        {
+            priority = 0;
+            if (_colliderGetLayerOverridePriority == null) return false;
+            return _colliderGetLayerOverridePriority(entityId, index, out priority) != 0;
         }
 
         public static bool CharacterSetMaterial(ulong entityId, float friction, float restitution)

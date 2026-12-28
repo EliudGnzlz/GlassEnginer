@@ -165,20 +165,79 @@ namespace UnityEngine;
         /// <summary>Si sus contactos son modificables (respaldo local v1).</summary>
         public bool hasModifiableContacts { get; set; }
 
-        /// <summary>Prioridad ante decisiones de capas en conflicto (respaldo local v1).</summary>
-        public int layerOverridePriority { get; set; }
+        private int _layerOverridePriority;
+        private int _includeLayers;
+        private int _excludeLayers;
 
         /// <summary>
-        /// Capas extra incluidas al decidir contactos. Respaldo local
-        /// declarado: conectarlas al filtro nativo es paso aparte.
+        /// Prioridad ante decisiones de capas en conflicto entre los
+        /// dos colliders del par (Unity): si ambos usan override y
+        /// discrepan, manda la prioridad mayor; a igual prioridad no
+        /// hay contacto. Conectada al filtro nativo por par (índice 0:
+        /// la fachada no distingue colliders de una misma entidad,
+        /// como en sharedMaterial). Sin cuerpo nativo manda el valor
+        /// local.
         /// </summary>
-        public LayerMask includeLayers { get; set; }
+        public int layerOverridePriority
+        {
+            get
+            {
+                if (GlassEngine.Core.RuntimeBridge.ColliderGetLayerOverridePriority(
+                        EntityId, 0, out int priority))
+                    _layerOverridePriority = priority;
+                return _layerOverridePriority;
+            }
+            set
+            {
+                _layerOverridePriority = value;
+                GlassEngine.Core.RuntimeBridge.ColliderSetLayerOverridePriority(
+                    EntityId, 0, value);
+            }
+        }
 
         /// <summary>
-        /// Capas extra excluidas al decidir contactos. Respaldo local
-        /// declarado: conectarlas al filtro nativo es paso aparte.
+        /// Capas ADICIONALES a la matriz de colisión que este
+        /// collider puede contactar (Unity). Defecto 0 = sin
+        /// override, manda la matriz; no es una lista blanca.
+        /// Conectada al filtro nativo por par (índice 0, ver
+        /// layerOverridePriority). Sin cuerpo nativo manda el local.
         /// </summary>
-        public LayerMask excludeLayers { get; set; }
+        public LayerMask includeLayers
+        {
+            get
+            {
+                long v = GlassEngine.Core.RuntimeBridge.ColliderGetIncludeLayers(EntityId, 0);
+                if (v >= 0) _includeLayers = (int)(uint)v;
+                return new LayerMask { value = _includeLayers };
+            }
+            set
+            {
+                _includeLayers = value.value;
+                GlassEngine.Core.RuntimeBridge.ColliderSetIncludeLayers(
+                    EntityId, 0, (uint)value.value);
+            }
+        }
+
+        /// <summary>
+        /// Capas que este collider no contacta aunque la matriz o el
+        /// include las permitan (excluir manda sobre incluir).
+        /// Defecto 0. Conectada al filtro nativo por par (índice 0).
+        /// </summary>
+        public LayerMask excludeLayers
+        {
+            get
+            {
+                long v = GlassEngine.Core.RuntimeBridge.ColliderGetExcludeLayers(EntityId, 0);
+                if (v >= 0) _excludeLayers = (int)(uint)v;
+                return new LayerMask { value = _excludeLayers };
+            }
+            set
+            {
+                _excludeLayers = value.value;
+                GlassEngine.Core.RuntimeBridge.ColliderSetExcludeLayers(
+                    EntityId, 0, (uint)value.value);
+            }
+        }
 
         /// <summary>
         /// Material físico compartido. Asignarlo lo aplica de verdad

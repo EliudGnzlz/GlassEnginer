@@ -36,6 +36,24 @@ fn booleano_con_defecto(v: &Value, clave: &str, defecto: bool) -> bool {
     }
 }
 
+/// LayerMask serializada de Unity: entero plano o
+/// `{serializedVersion: 2, m_Bits: N}` según la versión. El valor es
+/// un i32 con signo en YAML; se reinterpreta como u32 (bit 31 incluido).
+fn mascara_de(v: &Value, clave: &str) -> u32 {
+    let Some(valor) = campo(v, clave) else {
+        return 0;
+    };
+    let bits = entero_de(v, clave)
+        .or_else(|| entero_de(valor, "m_Bits"))
+        .unwrap_or(0);
+    bits as i32 as u32
+}
+
+/// Prioridad de override de capas de un collider Unity.
+fn prioridad_de(v: &Value) -> i32 {
+    entero_de(v, "m_LayerOverridePriority").unwrap_or(0) as i32
+}
+
 /// Traduce la máscara de congelaciones de Unity a los bits del motor.
 ///
 /// FreezePosition X/Y/Z (2/4/8) → 1/2/4 y FreezeRotation X/Y/Z
@@ -97,6 +115,9 @@ pub fn fisica_de_entidad(
     let mut mesh_collider = MeshColliderMode::None;
     let mut mesh_collider_material = String::new();
     let mut mesh_collider_is_trigger = false;
+    let mut mesh_collider_include_layers = 0u32;
+    let mut mesh_collider_exclude_layers = 0u32;
+    let mut mesh_collider_layer_override_priority = 0i32;
     let mut character: Option<CharacterData> = None;
 
     for (clase, valor) in componentes.iter().copied() {
@@ -122,6 +143,8 @@ pub fn fisica_de_entidad(
                 physics.ccd = entero_de(valor, "m_CollisionDetection").unwrap_or(0) >= 1;
                 physics.constraints =
                     constraints_de_unity(entero_de(valor, "m_Constraints").unwrap_or(0));
+                physics.include_layers = mascara_de(valor, "m_IncludeLayers");
+                physics.exclude_layers = mascara_de(valor, "m_ExcludeLayers");
             }
             // MeshCollider
             64 => {
@@ -132,6 +155,9 @@ pub fn fisica_de_entidad(
                     MeshColliderMode::TriMesh
                 };
                 mesh_collider_is_trigger = booleano(valor, "m_IsTrigger");
+                mesh_collider_include_layers = mascara_de(valor, "m_IncludeLayers");
+                mesh_collider_exclude_layers = mascara_de(valor, "m_ExcludeLayers");
+                mesh_collider_layer_override_priority = prioridad_de(valor);
                 mesh_collider_material =
                     material_de(valor, resolver_material, &mut avisos);
             }
@@ -155,6 +181,9 @@ pub fn fisica_de_entidad(
                     is_trigger: booleano(valor, "m_IsTrigger"),
                     material: material_de(valor, resolver_material, &mut avisos),
                     direction: "Y".to_string(),
+                    include_layers: mascara_de(valor, "m_IncludeLayers"),
+                    exclude_layers: mascara_de(valor, "m_ExcludeLayers"),
+                    layer_override_priority: prioridad_de(valor),
                 });
             }
             // SphereCollider
@@ -171,6 +200,9 @@ pub fn fisica_de_entidad(
                     is_trigger: booleano(valor, "m_IsTrigger"),
                     material: material_de(valor, resolver_material, &mut avisos),
                     direction: "Y".to_string(),
+                    include_layers: mascara_de(valor, "m_IncludeLayers"),
+                    exclude_layers: mascara_de(valor, "m_ExcludeLayers"),
+                    layer_override_priority: prioridad_de(valor),
                 });
             }
             // CapsuleCollider
@@ -194,6 +226,9 @@ pub fn fisica_de_entidad(
                     is_trigger: booleano(valor, "m_IsTrigger"),
                     material: material_de(valor, resolver_material, &mut avisos),
                     direction: direction.to_string(),
+                    include_layers: mascara_de(valor, "m_IncludeLayers"),
+                    exclude_layers: mascara_de(valor, "m_ExcludeLayers"),
+                    layer_override_priority: prioridad_de(valor),
                 });
             }
             // CharacterController
@@ -237,6 +272,10 @@ pub fn fisica_de_entidad(
         physics.mesh_collider = mesh_collider;
         physics.mesh_collider_material = mesh_collider_material;
         physics.mesh_collider_is_trigger = mesh_collider_is_trigger;
+        physics.mesh_collider_include_layers = mesh_collider_include_layers;
+        physics.mesh_collider_exclude_layers = mesh_collider_exclude_layers;
+        physics.mesh_collider_layer_override_priority =
+            mesh_collider_layer_override_priority;
         physics_final = Some(physics);
     }
 
@@ -305,6 +344,51 @@ m_Material: {fileID: 2100000, guid: materialfisico01, type: 2}
         assert_eq!(physics.box_extents, [1.0, 0.5, 1.0]);
         assert_eq!(physics.box_offset, [0.0, 0.5, 0.0]);
         assert!(fisica.avisos.is_empty());
+    }
+
+    #[test]
+    fn layer_overrides_de_rigidbody_collider_y_mesh() {
+        // RB con máscara en forma {m_Bits}, collider con entero plano
+        // (incluido el bit 31 como i32 negativo) y mesh con prioridad.
+        let rigidbody = yaml(
+            r#"
+m_Mass: 1.0
+m_IncludeLayers: {serializedVersion: 2, m_Bits: 8}
+m_ExcludeLayers: {serializedVersion: 2, m_Bits: 32}
+"#,
+        );
+        let caja = yaml(
+            r#"
+m_Size: {x: 1.0, y: 1.0, z: 1.0}
+m_Center: {x: 0.0, y: 0.0, z: 0.0}
+m_IsTrigger: 0
+m_IncludeLayers: 4
+m_ExcludeLayers: -2147483648
+m_LayerOverridePriority: 7
+"#,
+        );
+        let malla = yaml(
+            r#"
+m_Convex: 1
+m_IsTrigger: 0
+m_IncludeLayers: {serializedVersion: 2, m_Bits: 16}
+m_ExcludeLayers: 0
+m_LayerOverridePriority: -3
+"#,
+        );
+        let componentes: Vec<(i32, &Value)> =
+            vec![(54, &rigidbody), (65, &caja), (64, &malla)];
+        let fisica = fisica_de_entidad(&componentes, &resolver_con_material);
+        let physics = fisica.physics.as_ref().expect("física presente");
+        assert_eq!(physics.include_layers, 8);
+        assert_eq!(physics.exclude_layers, 32);
+        let spec = &physics.colliders[0];
+        assert_eq!(spec.include_layers, 4);
+        assert_eq!(spec.exclude_layers, 1 << 31);
+        assert_eq!(spec.layer_override_priority, 7);
+        assert_eq!(physics.mesh_collider_include_layers, 16);
+        assert_eq!(physics.mesh_collider_exclude_layers, 0);
+        assert_eq!(physics.mesh_collider_layer_override_priority, -3);
     }
 
     #[test]

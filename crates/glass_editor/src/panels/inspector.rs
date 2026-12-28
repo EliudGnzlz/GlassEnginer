@@ -175,6 +175,7 @@ fn anadir_collider_componente(
             is_trigger: phys.is_trigger,
             material: String::new(),
             direction: "Y".to_string(),
+            ..Default::default()
         };
         phys.colliders.push(spec);
     }
@@ -378,6 +379,7 @@ pub fn spec_virtual(phys: &PhysicsData, modelo: &str) -> ColliderSpec {
         is_trigger: phys.is_trigger,
         material: String::new(),
         direction: "Y".to_string(),
+        ..Default::default()
     }
 }
 
@@ -957,6 +959,8 @@ fn copiar_parte_rb(dst: &mut PhysicsData, src: &PhysicsData) {
     dst.max_depenetration_velocity = src.max_depenetration_velocity;
     dst.automatic_center_of_mass = src.automatic_center_of_mass;
     dst.automatic_inertia_tensor = src.automatic_inertia_tensor;
+    dst.include_layers = src.include_layers;
+    dst.exclude_layers = src.exclude_layers;
     dst.has_rigidbody = true;
 }
 
@@ -972,6 +976,10 @@ fn copiar_parte_collider(dst: &mut PhysicsData, src: &PhysicsData) {
     dst.legacy_restitution = src.legacy_restitution;
     dst.mesh_collider_material = src.mesh_collider_material.clone();
     dst.mesh_collider_is_trigger = src.mesh_collider_is_trigger;
+    dst.mesh_collider_include_layers = src.mesh_collider_include_layers;
+    dst.mesh_collider_exclude_layers = src.mesh_collider_exclude_layers;
+    dst.mesh_collider_layer_override_priority =
+        src.mesh_collider_layer_override_priority;
     dst.has_collider = true;
 }
 
@@ -6833,6 +6841,49 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     });
                                 });
 
+                                // Layer Overrides del Rigidbody (Unity):
+                                // máscaras como entero con signo (bits).
+                                ui.label(RichText::new("Layer Overrides").strong());
+                                egui::Grid::new(format!(
+                                    "phys_layer_overrides_{}",
+                                    selected_id.unwrap_or(0)
+                                ))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Include Layers:");
+                                    let mut mascara = phys.include_layers as i32;
+                                    if ui
+                                        .add_sized(
+                                            egui::vec2(
+                                                ui.available_width(),
+                                                ui.spacing().interact_size.y,
+                                            ),
+                                            DragValue::new(&mut mascara).speed(1.0),
+                                        )
+                                        .changed()
+                                    {
+                                        phys.include_layers = mascara as u32;
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Exclude Layers:");
+                                    let mut mascara = phys.exclude_layers as i32;
+                                    if ui
+                                        .add_sized(
+                                            egui::vec2(
+                                                ui.available_width(),
+                                                ui.spacing().interact_size.y,
+                                            ),
+                                            DragValue::new(&mut mascara).speed(1.0),
+                                        )
+                                        .changed()
+                                    {
+                                        phys.exclude_layers = mascara as u32;
+                                    }
+                                    ui.end_row();
+                                });
+
                                 ui.label(RichText::new(format!(
                                     "Velocidad Lineal: ({:.2}, {:.2}, {:.2}) m/s",
                                     phys.linear_velocity[0], phys.linear_velocity[1], phys.linear_velocity[2]
@@ -7013,12 +7064,73 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                 }
                             }
 
+                            // Layer Overrides del collider (Unity):
+                            // máscaras como entero con signo (bits) y
+                            // prioridad de arbitraje.
+                            let mut capas_cambiado = false;
+                            ui.label(RichText::new("Layer Overrides").strong());
+                            egui::Grid::new(format!("collider_capas_grid_{id_base}"))
+                                .num_columns(2)
+                                .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                .spacing([6.0, 4.0])
+                                .show(ui, |ui| {
+                                    etiqueta_fija(ui, "Include Layers:");
+                                    let mut mascara = spec.include_layers as i32;
+                                    if ui
+                                        .add_sized(
+                                            egui::vec2(
+                                                ui.available_width(),
+                                                ui.spacing().interact_size.y,
+                                            ),
+                                            DragValue::new(&mut mascara).speed(1.0),
+                                        )
+                                        .changed()
+                                    {
+                                        spec.include_layers = mascara as u32;
+                                        capas_cambiado = true;
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Exclude Layers:");
+                                    let mut mascara = spec.exclude_layers as i32;
+                                    if ui
+                                        .add_sized(
+                                            egui::vec2(
+                                                ui.available_width(),
+                                                ui.spacing().interact_size.y,
+                                            ),
+                                            DragValue::new(&mut mascara).speed(1.0),
+                                        )
+                                        .changed()
+                                    {
+                                        spec.exclude_layers = mascara as u32;
+                                        capas_cambiado = true;
+                                    }
+                                    ui.end_row();
+                                    etiqueta_fija(ui, "Priority:");
+                                    if ui
+                                        .add_sized(
+                                            egui::vec2(
+                                                ui.available_width(),
+                                                ui.spacing().interact_size.y,
+                                            ),
+                                            DragValue::new(
+                                                &mut spec.layer_override_priority,
+                                            )
+                                            .speed(1.0),
+                                        )
+                                        .changed()
+                                    {
+                                        capas_cambiado = true;
+                                    }
+                                    ui.end_row();
+                                });
+
                             if cambiado {
                                 spec.offset = center;
                                 spec.size = size;
                                 spec.direction = direccion;
                             }
-                            trigger_cambiado || cambiado || material_cambiado
+                            trigger_cambiado || cambiado || material_cambiado || capas_cambiado
                         }
 
                         let hay_portapapeles = self.portapapeles_collider.is_some();
@@ -7408,6 +7520,61 @@ seccion_componente(ui, "light", "☼ Light", TipoComponente::Light, true, self.p
                                     // Orden del diseño (§6.3): Is Trigger,
                                     // Material, Convex, Mesh de solo lectura.
                                     ui.checkbox(&mut phys.mesh_collider_is_trigger, "Is Trigger");
+                                    // Layer Overrides del Mesh Collider.
+                                    ui.label(RichText::new("Layer Overrides").strong());
+                                    egui::Grid::new("mesh_collider_capas_grid")
+                                        .num_columns(2)
+                                        .min_col_width(ANCHO_ETIQUETA_INSPECTOR)
+                                        .spacing([6.0, 4.0])
+                                        .show(ui, |ui| {
+                                            etiqueta_fija(ui, "Include Layers:");
+                                            let mut mascara =
+                                                phys.mesh_collider_include_layers as i32;
+                                            if ui
+                                                .add_sized(
+                                                    egui::vec2(
+                                                        ui.available_width(),
+                                                        ui.spacing().interact_size.y,
+                                                    ),
+                                                    DragValue::new(&mut mascara).speed(1.0),
+                                                )
+                                                .changed()
+                                            {
+                                                phys.mesh_collider_include_layers =
+                                                    mascara as u32;
+                                            }
+                                            ui.end_row();
+                                            etiqueta_fija(ui, "Exclude Layers:");
+                                            let mut mascara =
+                                                phys.mesh_collider_exclude_layers as i32;
+                                            if ui
+                                                .add_sized(
+                                                    egui::vec2(
+                                                        ui.available_width(),
+                                                        ui.spacing().interact_size.y,
+                                                    ),
+                                                    DragValue::new(&mut mascara).speed(1.0),
+                                                )
+                                                .changed()
+                                            {
+                                                phys.mesh_collider_exclude_layers =
+                                                    mascara as u32;
+                                            }
+                                            ui.end_row();
+                                            etiqueta_fija(ui, "Priority:");
+                                            ui.add_sized(
+                                                egui::vec2(
+                                                    ui.available_width(),
+                                                    ui.spacing().interact_size.y,
+                                                ),
+                                                DragValue::new(
+                                                    &mut phys
+                                                        .mesh_collider_layer_override_priority,
+                                                )
+                                                .speed(1.0),
+                                            );
+                                            ui.end_row();
+                                        });
                                     // Material del Mesh Collider (E4): el
                                     // mismo object field que el de los specs.
                                     let _ = campo_material_physmat(
@@ -16521,6 +16688,7 @@ mod tests {
             is_trigger: false,
             material: String::new(),
             direction: "Y".to_string(),
+            ..Default::default()
         });
         a.physics = Some(p);
         let json = extraer_componente(&a, TipoComponente::Rigidbody).unwrap();
@@ -16989,6 +17157,7 @@ mod tests {
             is_trigger: false,
             material: material.to_string(),
             direction: direction.to_string(),
+            ..Default::default()
         }
     }
 

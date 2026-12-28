@@ -1145,6 +1145,9 @@ impl EngineSceneBridge {
                 layer: body.layer,
                 mask: body.collision_mask,
                 is_trigger: body.mesh_collider_is_trigger,
+                include_layers: body.mesh_collider_include_layers,
+                exclude_layers: body.mesh_collider_exclude_layers,
+                layer_override_priority: body.mesh_collider_layer_override_priority,
             },
             model: if body.mesh_collider_model.is_empty() {
                 model.to_string()
@@ -1167,7 +1170,13 @@ impl EngineSceneBridge {
         solver_iterations: body.solver_iterations,
         max_depenetration_velocity: body.max_depenetration_velocity,
         solver_velocity_iterations: body.solver_velocity_iterations,
-        include_layers: body.include_layers,
+        // Migración .144: u32::MAX era el defecto autorado viejo
+        // (sin restricción); con semántica Unity eso es 0.
+        include_layers: if body.include_layers == u32::MAX {
+            0
+        } else {
+            body.include_layers
+        },
         exclude_layers: body.exclude_layers,
         automatic_center_of_mass: body.automatic_center_of_mass,
         automatic_inertia_tensor: body.automatic_inertia_tensor,
@@ -1215,7 +1224,7 @@ impl EngineSceneBridge {
         if spec.max_depenetration_velocity > 0.0 {
             physics.set_max_depenetration_velocity(handle, spec.max_depenetration_velocity);
         }
-        if spec.include_layers != u32::MAX {
+        if spec.include_layers != 0 {
             physics.set_include_layers(handle, spec.include_layers);
         }
         if spec.exclude_layers != 0 {
@@ -11750,6 +11759,10 @@ let resueltos = if body.has_collider {
                             layer: body.layer,
                             mask: body.collision_mask,
                             is_trigger: body.mesh_collider_is_trigger,
+                            include_layers: body.mesh_collider_include_layers,
+                            exclude_layers: body.mesh_collider_exclude_layers,
+                            layer_override_priority:
+                                body.mesh_collider_layer_override_priority,
                         },
                         if body.mesh_collider_model.is_empty() {
                             ent.mesh.as_ref().map(|m| m.object.clone()).filter(|o| !o.is_empty())
@@ -11788,7 +11801,12 @@ let resueltos = if body.has_collider {
     body.angular_damping,
     body.solver_iterations,
     body.max_depenetration_velocity,
-    body.include_layers,
+    // Migración .144 (ver body_spec_for_world): MAX autorado = 0.
+    if body.include_layers == u32::MAX {
+        0
+    } else {
+        body.include_layers
+    },
     body.exclude_layers,
     body.solver_velocity_iterations,
     body.automatic_center_of_mass,
@@ -11916,7 +11934,7 @@ let resueltos = if body.has_collider {
             if max_depenetration_velocity > 0.0 {
                 physics.set_max_depenetration_velocity(handle, max_depenetration_velocity);
             }
-            if include_layers != u32::MAX {
+            if include_layers != 0 {
                 physics.set_include_layers(handle, include_layers);
             }
             if !automatic_center_of_mass {
@@ -21624,7 +21642,7 @@ fn colliders_resueltos(
         let fallback = body.body_fallback_material();
         vec![(
             shape_inferida,
-            ColliderConfig { layer: body.layer, mask: body.collision_mask, is_trigger: body.is_trigger },
+            ColliderConfig { layer: body.layer, mask: body.collision_mask, is_trigger: body.is_trigger, ..ColliderConfig::default() },
             glass_physics::offset_escalado(body.box_offset, world_scale),
             fallback,
             String::new(),
@@ -21637,7 +21655,14 @@ fn colliders_resueltos(
                 let (material, material_ref) = material_resuelto(&spec.material, body, lib);
                 (
                     shape_de_spec(spec, world_scale),
-                    ColliderConfig { layer: body.layer, mask: body.collision_mask, is_trigger: spec.is_trigger },
+                    ColliderConfig {
+                        layer: body.layer,
+                        mask: body.collision_mask,
+                        is_trigger: spec.is_trigger,
+                        include_layers: spec.include_layers,
+                        exclude_layers: spec.exclude_layers,
+                        layer_override_priority: spec.layer_override_priority,
+                    },
                     glass_physics::offset_escalado(spec.offset, world_scale),
                     material,
                     material_ref,
@@ -22750,7 +22775,7 @@ mod spawn_bridge_tests {
             mesh_material: material_dorado(0.3, 0.8),
             mesh_material_ref: String::new(),
             fallback_material: material_dorado(0.3, 0.8),
-            mesh_cfg: ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: false },
+            mesh_cfg: ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: false, ..ColliderConfig::default() },
             model: String::new(),
             object: None,
             entity_name: String::new(),
@@ -22762,7 +22787,7 @@ mod spawn_bridge_tests {
             solver_iterations: 4,
             max_depenetration_velocity: 0.0,
             solver_velocity_iterations: 4,
-            include_layers: u32::MAX,
+            include_layers: 0,
             exclude_layers: 0,
             automatic_center_of_mass: true,
             automatic_inertia_tensor: true,
@@ -22784,7 +22809,7 @@ mod spawn_bridge_tests {
     fn caja_dorada() -> ColliderResuelto {
         (
             ColliderShape::Cuboid { half_extents: [0.5, 0.5, 0.5] },
-            ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: false },
+            ColliderConfig { layer: 0, mask: u32::MAX, is_trigger: false, ..ColliderConfig::default() },
             [0.0, 0.0, 0.0],
             material_dorado(0.3, 0.8),
             String::new(),
