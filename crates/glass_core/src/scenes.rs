@@ -255,45 +255,77 @@ impl SceneManager {
         let Some(key) = self.pending.take() else {
             return Ok(None);
         };
-
-        let path = self
-            .vfs
-            .resolve(&key)
-            .map_err(SceneError::InvalidPath)?;
-
-        let json = std::fs::read_to_string(&path).map_err(|e| SceneError::Io {
-            path: path.clone(),
-            source: e,
-        })?;
-
-        let (version, entities) = crate::scene::parsear_escena(&json).map_err(|e| {
-            SceneError::Parse {
-                path: path.clone(),
-                message: e,
-            }
-        })?;
-
-        // DontDestroyOnLoad (Unity): las entidades marcadas de la escena
-        // actual —con todos sus descendientes— NO se destruyen: se suman a
-        // la escena nueva. Sus ids se conservan intactos (sus instancias de
-        // script y sus wrappers de C# siguen vivos con ese id); los ids de
-        // la escena nueva que choquen con una superviviente se reasignan.
-        let (nuevas, supervivientes) = repartir_cambio_escena(&scene.entities, entities);
-        let survivor_ids: std::collections::HashSet<u64> =
-            supervivientes.iter().map(|e| e.id).collect();
-        let mut todas = nuevas;
-        todas.extend(supervivientes);
-
-        Ok(Some(CargaPreparada {
-            name: short_scene_name(&key),
-            asset_key: key,
-            path,
-            version,
-            entities: todas,
-            survivor_ids,
-            generation: crate::scene::reservar_generacion_proceso(),
-        }))
+        self.preparar_carga_clave(&key, &scene.entities).map(Some)
     }
+
+    /// Toma la petición pendiente sin preparar nada: el llamante
+    /// puede soltar los candados del gestor y de la escena antes de
+    /// leer/parsear el archivo (una escena de corpus tarda y con
+    /// ambos candados tomados bloqueaba MCP, scripts y cualquier
+    /// hilo que pidiera la escena: parte del silencio .142).
+    pub fn tomar_pendiente(&mut self) -> Option<String> {
+        self.pending.take()
+    }
+
+    /// Prepara la carga de `key` contra las entidades actuales
+    /// (foto para el reparto DontDestroyOnLoad), sin sustituir
+    /// nada. No necesita el candado de la escena viva: solo la foto.
+    pub fn preparar_carga_clave(
+        &self,
+        key: &str,
+        entidades_actuales: &[crate::scene::EntityData],
+    ) -> Result<CargaPreparada, SceneError> {
+        preparar_carga_con_vfs(&self.vfs, key, entidades_actuales)
+    }
+}
+
+
+/// Prepara una carga con un VFS clonado, sin tocar el gestor: la
+/// app clona el VFS (una ruta) bajo candado breve y lee/parsea la
+/// escena con TODOS los candados sueltos.
+pub fn preparar_carga_con_vfs(
+    vfs: &AssetVfs,
+    key: &str,
+    entidades_actuales: &[crate::scene::EntityData],
+) -> Result<CargaPreparada, SceneError> {
+    let key = key.to_string();
+    let path = vfs.resolve(&key).map_err(SceneError::InvalidPath)?;
+
+    let json = std::fs::read_to_string(&path).map_err(|e| SceneError::Io {
+        path: path.clone(),
+        source: e,
+    })?;
+
+    let (version, entities) = crate::scene::parsear_escena(&json).map_err(|e| {
+        SceneError::Parse {
+            path: path.clone(),
+            message: e,
+        }
+    })?;
+
+    // DontDestroyOnLoad (Unity): las entidades marcadas de la escena
+    // actual —con todos sus descendientes— NO se destruyen: se suman a
+    // la escena nueva. Sus ids se conservan intactos (sus instancias de
+    // script y sus wrappers de C# siguen vivos con ese id); los ids de
+    // la escena nueva que choquen con una superviviente se reasignan.
+    let (nuevas, supervivientes) = repartir_cambio_escena(entidades_actuales, entities);
+    let survivor_ids: std::collections::HashSet<u64> =
+        supervivientes.iter().map(|e| e.id).collect();
+    let mut todas = nuevas;
+    todas.extend(supervivientes);
+
+    Ok(CargaPreparada {
+        name: short_scene_name(&key),
+        asset_key: key,
+        path,
+        version,
+        entities: todas,
+        survivor_ids,
+        generation: crate::scene::reservar_generacion_proceso(),
+    })
+}
+
+impl SceneManager {
 
     /// Confirma una carga preparada: sustituye las entidades con la
     /// generación reservada y marca la escena activa. Nada puede
@@ -1194,4 +1226,106 @@ mod tests {
 
         std::fs::remove_dir_all(&base).ok();
     }
-}
+
+    /// Sonda sintética de cambio de escena a escala de corpus
+    /// (frente .142: MinimalCharacter→FiringRange congelado con
+    /// silencio de log): A→B→A tras foto de Play/Stop, con
+    /// entidades, scripts, canvas con hijos y un superviviente
+    /// DontDestroyOnLoad. Mide cada fase de datos (preparar =
+    /// leer+parsear+repartir DDOL, confirmar = sustituir) y exige
+    /// que ninguna se acerque al orden de minutos del informe: si
+    /// el cambio se congela en campo, el término dominante NO está
+    /// en esta ruta de datos y el watchdog de fases de la app debe
+    /// nombrar la fase real (compilación, destroy C#, modelos,
+    /// lightmaps). Imprime los ms con `--nocapture`.
+    #[test]
+    fn sonda_cambio_escena_a_b_a_tras_play_stop_escala_corpus() {
+        let base = tmp_project("aba_corpus");
+        let poblar = |s: &mut SceneState, prefijo: &str| {
+            let canvas = s.create_entity(
+                format!("{prefijo}Canvas"),
+                vec!["Transform".into(), "Canvas".into()],
+            );
+            if let Some(e) = s.get_entity_mut(canvas) {
+                e.canvas = Some(crate::scene::CanvasData::default());
+            }
+            for i in 0..700 {
+                let hijo = s.create_entity(
+                    format!("{prefijo}Ui{i}"),
+                    vec!["Transform".into(), "RectTransform".into()],
+                );
+                s.reparent(hijo, Some(canvas));
+            }
+            for i in 0..1300 {
+                let comps = if i % 4 == 0 {
+                    vec!["Transform".into(), "Script".into(), "Physics".into()]
+                } else {
+                    vec!["Transform".into(), "Physics".into()]
+                };
+                s.create_entity(format!("{prefijo}Ent{i}"), comps);
+            }
+        };
+        write_scene(&base, "EscenaA", |s| poblar(s, "A"));
+        write_scene(&base, "EscenaB", |s| poblar(s, "B"));
+
+        let mut mgr = SceneManager::new(&base);
+        let mut scene = empty_scene();
+        let guardian =
+            scene.create_entity("Guardián".into(), vec!["Transform".into(), "Script".into()]);
+        scene.get_entity_mut(guardian).unwrap().dont_destroy_on_load = true;
+
+        for (paso, nombre) in ["EscenaA", "EscenaB", "EscenaA"].iter().enumerate() {
+            // Play/Stop: foto autorada (clon) y restauración (clon +
+            // bump), como restore_play_snapshot a nivel datos.
+            let t = std::time::Instant::now();
+            let foto = scene.clone();
+            let ms_foto = t.elapsed().as_secs_f64() * 1000.0;
+            let t = std::time::Instant::now();
+            scene = foto;
+            scene.bump_generation();
+            let ms_stop = t.elapsed().as_secs_f64() * 1000.0;
+            if paso > 0 {
+                // La foto de Stop no trae DDOL de Play: se re-marca
+                // para que el superviviente siga cruzando cambios.
+                if let Some(e) = scene.get_entity_mut(guardian) {
+                    e.dont_destroy_on_load = true;
+                }
+            }
+
+            mgr.request_load(nombre).unwrap();
+            let t = std::time::Instant::now();
+            let carga = mgr
+                .preparar_carga_pendiente(&scene)
+                .unwrap()
+                .expect("carga preparada");
+            let ms_preparar = t.elapsed().as_secs_f64() * 1000.0;
+            let t = std::time::Instant::now();
+            let loaded = mgr.confirmar_carga(&mut scene, carga);
+            let ms_confirmar = t.elapsed().as_secs_f64() * 1000.0;
+
+            eprintln!(
+                "sonda A->B->A paso {paso} {nombre}: foto {ms_foto:.1} ms, stop {ms_stop:.1} ms, preparar {ms_preparar:.1} ms, confirmar {ms_confirmar:.1} ms, {} entidades, {} scripted, {} supervivientes",
+                loaded.entity_ids.len(),
+                loaded.scripted.len(),
+                loaded.survivor_ids.len()
+            );
+            assert_eq!(
+                loaded.entity_ids.len(),
+                2002,
+                "2001 de la escena + guardián"
+            );
+            assert!(loaded.survivor_ids.contains(&guardian));
+            assert!(loaded.scripted.len() >= 325);
+            for (fase, ms) in [
+                ("foto", ms_foto),
+                ("stop", ms_stop),
+                ("preparar", ms_preparar),
+                ("confirmar", ms_confirmar),
+            ] {
+                assert!(ms < 5_000.0, "fase {fase} de datos tardó {ms:.1} ms");
+            }
+        }
+
+        std::fs::remove_dir_all(&base).ok();
+    }}
+

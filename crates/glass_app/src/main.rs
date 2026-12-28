@@ -70,6 +70,7 @@ mod vigilante;
 #[cfg(feature = "editor")]
 mod proyecto_lock;
 mod project_scripts;
+mod fases_escena;
 
 use std::ffi::CStr;
 use std::path::Path;
@@ -7941,6 +7942,7 @@ impl GlassEngineApp {
     /// en la transición. Sin renderer todavía (arranque/headless) es
     /// no-op: la vía de arranque vuelve a llamarla con renderer.
     fn publicar_lightmaps_escena_actual(&mut self) {
+        let _fase = fases_escena::fase("carga:lightmaps");
         // El lightmap horneado propio (standalone) manda sobre el
         // importado, como en la vía de arranque de siempre.
         if self.lightmap_runtime.is_some() {
@@ -7953,13 +7955,24 @@ impl GlassEngineApp {
         let raiz_proyecto = self.raiz_proyecto_actual.clone();
         #[cfg(not(feature = "editor"))]
         let raiz_proyecto: Option<std::path::PathBuf> = None;
-        let importado = match self.scene_state.lock() {
-            Ok(sc) => crate::bake::load_imported_lightmaps(
-                &sc.entities,
-                raiz_proyecto.as_deref(),
-            ),
-            Err(_) => None,
+        // Foto de entidades bajo candado breve y decodificación de
+        // atlas SIN el candado de la escena: decodificar decenas de
+        // atlas con el mutex tomado bloqueaba a todo hilo que
+        // pidiera la escena durante el cambio (frente .142).
+        let entidades_foto = match self.scene_state.lock() {
+            Ok(sc)
+                if sc
+                    .entities
+                    .iter()
+                    .any(|e| e.mesh.as_ref().is_some_and(|m| m.lightmap.is_some())) =>
+            {
+                Some(sc.entities.clone())
+            }
+            _ => None,
         };
+        let importado = entidades_foto.as_deref().and_then(|entidades| {
+            crate::bake::load_imported_lightmaps(entidades, raiz_proyecto.as_deref())
+        });
         match importado {
             Some((capas, entidades)) => {
                 if let (Some(renderer), Some(ctx)) =
@@ -8008,11 +8021,13 @@ impl GlassEngineApp {
             generacion,
             &std::collections::HashSet::new(),
             None,
+            false,
         );
     }
 
     #[cfg(feature = "editor")]
     pub fn open_scene_file(&mut self, scene_path: &str) -> bool {
+        let _fase_total = fases_escena::fase(format!("cambio-escena:abrir {scene_path}"));
         // La escena manda sobre el ancla: si pertenece a otro proyecto,
         // el gestor y la librería de materiales físicos se reanclan a
         // ESE proyecto antes de cargar (defecto S19). Los scripts NO
@@ -8029,9 +8044,12 @@ impl GlassEngineApp {
         }
         // Preparar sin sustituir: leer y parsear; si falla, la escena
         // anterior y sus instancias quedan intactas.
-        let preparada = std::fs::read_to_string(scene_path)
-            .map_err(|e| e.to_string())
-            .and_then(|json| glass_core::scene::parsear_escena(&json));
+        let preparada = {
+            let _fase = fases_escena::fase("carga:leer-y-parsear-escena");
+            std::fs::read_to_string(scene_path)
+                .map_err(|e| e.to_string())
+                .and_then(|json| glass_core::scene::parsear_escena(&json))
+        };
         let (version, entidades) = match preparada {
             Ok(v) => v,
             Err(e) => {
@@ -8048,19 +8066,23 @@ impl GlassEngineApp {
             generacion,
             &std::collections::HashSet::new(),
             raiz.as_deref(),
+            false,
         );
-        let cargada = match self.scene_state.lock() {
-            Ok(mut sc) => {
-                sc.ui_schema_version = version;
-                sc.replace_entities_con_generacion(entidades, generacion);
-                glass_ui::migracion::migrar_escena_cargada(&mut sc, Some(scene_path), cfg!(feature = "editor"));
-                crate::prefabs_vivos::refrescar_prefabs_escena_cargada(
-                    &mut sc,
-                    self.raiz_proyecto_actual.as_deref(),
-                );
-                true
+        let cargada = {
+            let _fase = fases_escena::fase("carga:sustituir-entidades-migracion-prefabs");
+            match self.scene_state.lock() {
+                Ok(mut sc) => {
+                    sc.ui_schema_version = version;
+                    sc.replace_entities_con_generacion(entidades, generacion);
+                    glass_ui::migracion::migrar_escena_cargada(&mut sc, Some(scene_path), cfg!(feature = "editor"));
+                    crate::prefabs_vivos::refrescar_prefabs_escena_cargada(
+                        &mut sc,
+                        self.raiz_proyecto_actual.as_deref(),
+                    );
+                    true
+                }
+                Err(_) => false,
             }
-            Err(_) => false,
         };
         if cargada {
             self.bootstrap_scene_scripts_and_physics(scene_path);
@@ -8139,6 +8161,7 @@ impl GlassEngineApp {
             generacion,
             &std::collections::HashSet::new(),
             None,
+            false,
         );
         let cargado = match self.scene_state.lock() {
             Ok(mut sc) => {
@@ -8321,7 +8344,7 @@ fn lanzar_hub_al_salir() {
         self.reanclar_al_proyecto(path);
         // Los scripts del proyecto tienen que estar cargados ANTES de
         // que la escena inicial instancie sus componentes (defecto D4).
-        self.cargar_scripts_del_proyecto(path);
+        self.cargar_scripts_del_proyecto(path, true);
         // 3) Cargar la escena; si no hay o falla, escena vacía.
         let cargada = match &escena {
             Some(ruta) => self.open_scene_file(&ruta.to_string_lossy()),
@@ -9890,14 +9913,34 @@ fn lanzar_hub_al_salir() {
     /// (también DontDestroyOnLoad), así que si hay DLL nuevo el
     /// teardown debe ser total y anterior, nunca una purga con
     /// supervivientes seguida de una recarga que los mata en silencio.
+    /// `compilar`: true solo en los puntos de domain reload de
+    /// Unity (abrir proyecto, arrancar, entrar en Play). En un
+    /// cambio de escena es false: cargar una escena NUNCA compila
+    /// scripts en Unity, y hacerlo aquí convertía cada cambio con
+    /// fuentes desactualizadas o compilación fallida en un
+    /// `dotnet build` síncrono y silencioso de minutos (frente
+    /// .142: 90-152 s sin log). Sin compilar, solo se recoge un
+    /// DLL más nuevo que ya exista en disco; si el ensamblado
+    /// cargado no es de este proyecto (cambio de proyecto por
+    /// apertura directa), sí se compila: no hay ensamblado que
+    /// conservar y la fase queda nombrada en el log.
     fn ensamblado_scripts_pendiente(
         &mut self,
         raiz: &std::path::Path,
+        compilar: bool,
     ) -> Option<std::path::PathBuf> {
         if !self.script_host.is_initialized {
             return None;
         }
-        let dll = project_scripts::asegurar_ensamblado_scripts(raiz, &raiz_motor_actual())?;
+        let cargado_de_este_proyecto = self
+            .ensamblado_scripts_cargado
+            .as_ref()
+            .is_some_and(|(ruta, _)| ruta.starts_with(raiz.join(".glass")));
+        let dll = if compilar || !cargado_de_este_proyecto {
+            project_scripts::asegurar_ensamblado_scripts(raiz, &raiz_motor_actual())?
+        } else {
+            project_scripts::dll_ya_compilado(raiz)?
+        };
         let mtime = std::fs::metadata(&dll).and_then(|m| m.modified()).ok();
         if let (Some(mt), Some((ruta_previa, mt_previo))) =
             (mtime, &self.ensamblado_scripts_cargado)
@@ -9912,8 +9955,8 @@ fn lanzar_hub_al_salir() {
     /// Carga el ensamblado pendiente si lo hay. Devuelve `true` si
     /// recargó (las instancias anteriores murieron con el ensamblado
     /// viejo: quien llame debe reinstanciar, supervivientes incluidos).
-    fn cargar_scripts_del_proyecto(&mut self, raiz: &std::path::Path) -> bool {
-        let Some(dll) = self.ensamblado_scripts_pendiente(raiz) else {
+    fn cargar_scripts_del_proyecto(&mut self, raiz: &std::path::Path, compilar: bool) -> bool {
+        let Some(dll) = self.ensamblado_scripts_pendiente(raiz, compilar) else {
             return false;
         };
         let mtime = std::fs::metadata(&dll).and_then(|m| m.modified()).ok();
@@ -9968,24 +10011,38 @@ fn lanzar_hub_al_salir() {
         nueva_generacion: u64,
         supervivientes: &std::collections::HashSet<u64>,
         raiz_scripts: Option<&std::path::Path>,
+        compilar_scripts: bool,
     ) -> bool {
-        let dll_nuevo = raiz_scripts
-            .map(|raiz| self.ensamblado_scripts_pendiente(raiz).is_some())
-            .unwrap_or(false);
+        let _fase = fases_escena::fase("descarga:teardown");
+        let dll_nuevo = {
+            let _fase = fases_escena::fase("descarga:ensamblado-scripts");
+            raiz_scripts
+                .map(|raiz| {
+                    self.ensamblado_scripts_pendiente(raiz, compilar_scripts)
+                        .is_some()
+                })
+                .unwrap_or(false)
+        };
         let supervivientes_vivos = if dll_nuevo {
             log::warn!(
                 "El ensamblado de scripts cambió: domain reload declarado, los DontDestroyOnLoad no sobreviven y se reinstancian frescos."
             );
-            self.script_host.destroy_all_instances();
+            {
+                let _fase = fases_escena::fase("descarga:destroy-todas-instancias");
+                self.script_host.destroy_all_instances();
+            }
             if let Some(raiz) = raiz_scripts {
-                self.cargar_scripts_del_proyecto(raiz);
+                let _fase = fases_escena::fase("carga:recargar-ensamblado");
+                self.cargar_scripts_del_proyecto(raiz, compilar_scripts);
             }
             false
         } else {
+            let _fase = fases_escena::fase("descarga:destroy-scripts-salientes");
             self.script_host
                 .destroy_stale(nueva_generacion, supervivientes);
             true
         };
+        let _fase_limpieza = fases_escena::fase("descarga:limpieza-estado");
         self.script_host.sync_generation(nueva_generacion);
         self.sobres_reaplicar.clear();
         if let Ok(mut q) = self.pending_script_spawns.lock() {
@@ -10047,6 +10104,7 @@ fn lanzar_hub_al_salir() {
             generacion,
             &std::collections::HashSet::new(),
             None,
+            false,
         );
         let aplicado = match sustitucion {
             S::NuevaEscena => {
@@ -10157,62 +10215,86 @@ fn lanzar_hub_al_salir() {
         if let Some(sustitucion) = self.editor_layout.pending_sustitucion.take() {
             self.aplicar_sustitucion_editor(sustitucion);
         }
-        let result = {
-            let Ok(mut manager) = self.scene_manager.lock() else {
+        // Candados breves y por separado: antes se leía y parseaba
+        // la escena nueva (y se hasheaba la actual para la guarda
+        // de cambios) con los candados del gestor Y de la escena
+        // tomados a la vez, bloqueando a cualquier otro hilo que
+        // pidiera cualquiera de los dos durante todo el parseo.
+        let (pedida, vfs) = {
+            let Ok(manager) = self.scene_manager.lock() else {
                 log::error!("SceneManager: candado envenenado, no se aplica la carga pendiente.");
                 return;
             };
-            if !manager.has_pending() {
+            let Some(pedida) = manager.pending_request().map(str::to_string) else {
+                return;
+            };
+            (pedida, manager.vfs().clone())
+        };
+        let _fase_total = fases_escena::fase(format!("cambio-escena:{pedida}"));
+        // Guarda de cambios sin guardar (solo editor, en modo
+        // Edición): aplicar esta carga sustituiría la escena actual;
+        // si tiene cambios, la petición se cancela y se retiene
+        // hasta que el usuario decida (Guardar / No guardar /
+        // Cancelar). Cubre todas las vías que encolan: panel
+        // Proyecto, menú «Open Scene» y cualquier otra. En Play no
+        // se guarda nada: las cargas de runtime pasan directas.
+        #[cfg(feature = "editor")]
+        {
+            let en_edicion =
+                self.editor_layout.viewport.play_state == glass_editor::PlayState::Edit;
+            let sucia = en_edicion
+                && matches!(self.scene_state.lock(), Ok(sc) if self.editor_layout.escena_sucia(&sc));
+            if sucia
+                && !self.editor_layout.apertura_sin_guarda
+                && self.editor_layout.apertura_pendiente.is_none()
+            {
+                if let Ok(mut manager) = self.scene_manager.lock() {
+                    if manager.pending_request() == Some(pedida.as_str()) {
+                        manager.cancel_pending();
+                    }
+                }
+                self.editor_layout.apertura_pendiente =
+                    Some(glass_editor::AperturaPendiente::Cola(pedida));
+                self.editor_layout.dialogo_guardar_apertura = true;
                 return;
             }
-            // Guarda de cambios sin guardar (solo editor, en modo
-            // Edición): aplicar esta carga sustituiría la escena actual;
-            // si tiene cambios, la petición se cancela y se retiene
-            // hasta que el usuario decida (Guardar / No guardar /
-            // Cancelar). Cubre todas las vías que encolan: panel
-            // Proyecto, menú «Open Scene» y cualquier otra. En Play no
-            // se guarda nada: las cargas de runtime pasan directas.
-            #[cfg(feature = "editor")]
-            {
-                let en_edicion =
-                    self.editor_layout.viewport.play_state == glass_editor::PlayState::Edit;
-                let sucia = en_edicion
-                    && matches!(self.scene_state.lock(), Ok(sc) if self.editor_layout.escena_sucia(&sc));
-                if sucia
-                    && !self.editor_layout.apertura_sin_guarda
-                    && self.editor_layout.apertura_pendiente.is_none()
-                {
-                    let pedida = manager.pending_request().unwrap_or("?").to_string();
+            self.editor_layout.apertura_sin_guarda = false;
+        }
+        // Solo al aplicar una carga de verdad se reinicia el conjunto
+        // de stems ya intentados por la recarga bajo demanda. Limpiarlo
+        // en cada frame (como estaba) hacía que un stem sin archivo
+        // (p. ej. `xbot_demo` sin su .glb) se reintentara frame a frame
+        // y bloqueara la cola de recargas: el resto de modelos de la
+        // escena nunca llegaba a cargar.
+        self.recarga_bajo_demanda.clear();
+        self.modelos_ausentes_avisados.clear();
+        // Foto de entidades para el reparto DontDestroyOnLoad, bajo
+        // candado breve; el parseo va después sin ningún candado.
+        let entidades_actuales = match self.scene_state.lock() {
+            Ok(sc) => sc.entities.clone(),
+            Err(_) => {
+                log::error!("SceneManager: SceneState bloqueado, se cancela la carga de '{pedida}'.");
+                if let Ok(mut manager) = self.scene_manager.lock() {
                     manager.cancel_pending();
-                    self.editor_layout.apertura_pendiente =
-                        Some(glass_editor::AperturaPendiente::Cola(pedida));
-                    self.editor_layout.dialogo_guardar_apertura = true;
-                    return;
                 }
-                self.editor_layout.apertura_sin_guarda = false;
+                return;
             }
-            // Solo al aplicar una carga de verdad se reinicia el conjunto
-            // de stems ya intentados por la recarga bajo demanda. Limpiarlo
-            // en cada frame (como estaba) hacía que un stem sin archivo
-            // (p. ej. `xbot_demo` sin su .glb) se reintentara frame a frame
-            // y bloqueara la cola de recargas: el resto de modelos de la
-            // escena nunca llegaba a cargar.
-            self.recarga_bajo_demanda.clear();
-            self.modelos_ausentes_avisados.clear();
-            let requested = manager.pending_request().unwrap_or("?").to_string();
-            let scene = match self.scene_state.lock() {
-                Ok(s) => s,
-                Err(_) => {
-                    log::error!("SceneManager: SceneState bloqueado, se cancela la carga de '{requested}'.");
-                    manager.cancel_pending();
-                    return;
-                }
-            };
-            log::info!("SceneManager: aplicando carga diferida de '{requested}' al final del frame...");
-            // Preparar SIN sustituir: parseo, supervivientes DDOL y
-            // generación reservada. El teardown va después, con la
-            // escena vieja viva, y solo entonces se confirma.
-            manager.preparar_carga_pendiente(&scene)
+        };
+        let Some(requested) = (match self.scene_manager.lock() {
+            Ok(mut manager) => manager.tomar_pendiente(),
+            Err(_) => None,
+        }) else {
+            return;
+        };
+        log::info!("SceneManager: aplicando carga diferida de '{requested}' al final del frame...");
+        // Preparar SIN sustituir y sin candados: parseo,
+        // supervivientes DDOL y generación reservada. El teardown
+        // va después, con la escena vieja viva, y solo entonces se
+        // confirma.
+        let result = {
+            let _fase = fases_escena::fase("carga:leer-parsear-y-repartir-ddol");
+            glass_core::preparar_carga_con_vfs(&vfs, &requested, &entidades_actuales)
+                .map(Some)
         };
 
         // Pipeline único: teardown-antes-de-sustituir. Lo saliente
@@ -10237,7 +10319,9 @@ fn lanzar_hub_al_salir() {
                     carga.generation,
                     &carga.survivor_ids,
                     raiz_scripts.as_deref(),
+                    false,
                 );
+                let _fase = fases_escena::fase("carga:confirmar-sustitucion");
                 match (self.scene_manager.lock(), self.scene_state.lock()) {
                     (Ok(mut manager), Ok(mut scene)) => {
                         Ok(Some(manager.confirmar_carga(&mut scene, carga)))
@@ -10254,6 +10338,7 @@ fn lanzar_hub_al_salir() {
 
         match result {
             Ok(Some(loaded)) => {
+                let _fase = fases_escena::fase("carga:migracion-prefabs-fisica-scripts-lightmaps");
                 // Migración UI en memoria de la escena recién
                 // sustituida (sin ruta: esta vía no escribe copia).
                 if let Ok(mut sc) = self.scene_state.lock() {
@@ -11397,6 +11482,7 @@ fn lanzar_hub_al_salir() {
             generacion,
             &std::collections::HashSet::new(),
             raiz.as_deref(),
+            true,
         );
         // Domain reload equivalente: estáticos de usuario a su
         // inicializador y suscriptores de fachada del Play anterior
@@ -11688,6 +11774,7 @@ fn lanzar_hub_al_salir() {
     }
 
     fn rebuild_physics_from_scene(&mut self) {
+        let _fase = fases_escena::fase("carga:fisica-y-modelos-referenciados");
         // Modelos referenciados dentro ANTES de resolver geometría
         // de MeshCollider (ver cargar_modelos_referenciados_escena).
         // Síncrono y sin presupuesto: la física necesita la geometría
@@ -12056,6 +12143,7 @@ let resueltos = if body.has_collider {
     /// regla que `SceneManager::apply_pending`: manda
     /// `script_data.class_name` y se cae al campo `script` heredado).
     fn bootstrap_scene_scripts_and_physics(&mut self, scene_path: &str) {
+        let _fase = fases_escena::fase("carga:bootstrap-scripts-y-fisica");
         // La carga directa no pasa por `SceneManager::apply_pending`,
         // que es quien marca la escena activa: sin esto, un script que
         // lea el nombre de la escena activa (p. ej. una meta que decide
@@ -12201,6 +12289,10 @@ let resueltos = if body.has_collider {
 
     /// Instancia en `ScriptHost` los scripts declarados por la escena cargada.
     fn instantiate_scene_scripts(&mut self, scripted: &[(u64, String, u32)]) {
+        let _fase = fases_escena::fase(format!(
+            "carga:instanciar-scripts ({})",
+            scripted.len()
+        ));
         if !self.script_host.is_initialized {
             log::warn!(
                 "ScriptHost no inicializado: {} script(s) de la escena quedan sin instanciar.",
@@ -19838,7 +19930,7 @@ impl ApplicationHandler for GlassEngineApp {
                 // Los scripts del proyecto de la escena, cargados antes
                 // de que la escena los instancie (defecto D4).
                 if let Some(raiz) = crate::prefabs_vivos::raiz_desde_ruta_escena(&scene_file) {
-                    self.cargar_scripts_del_proyecto(&raiz);
+                    self.cargar_scripts_del_proyecto(&raiz, true);
                 }
                 // El error de carga se anota y se notifica DESPUÉS del
                 // match: dentro, el temporal del lock de la escena

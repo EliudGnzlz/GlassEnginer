@@ -5124,24 +5124,29 @@ pub const UI_SCHEMA_VERSION_ACTUAL: u32 = 2;
 /// de parseo de escenas: lo usan `SceneState::load_from_json` y el
 /// `SceneManager`.
 pub fn parsear_escena(json: &str) -> Result<(u32, Vec<EntityData>), String> {
-    let valor: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| e.to_string())?;
-    if valor.is_array() {
+    // Parseo directo a las entidades, sin árbol `Value` intermedio
+    // ni clon del subárbol `entities`: con corpus de miles de
+    // entidades ese doble parseo era el término dominante medido
+    // de la fase de carga (sonda A→B→A .142: segundos en debug).
+    #[derive(Deserialize)]
+    struct EscenaArchivo {
+        #[serde(default)]
+        ui_schema_version: u32,
+        entities: Option<Vec<EntityData>>,
+    }
+    let recortado = json.trim_start();
+    if recortado.starts_with('[') {
         let mut entities: Vec<EntityData> =
-            serde_json::from_value(valor).map_err(|e| e.to_string())?;
+            serde_json::from_str(json).map_err(|e| e.to_string())?;
         sincronizar_marca_camara_principal(&mut entities);
         return Ok((0, entities));
     }
-    let version = valor
-        .get("ui_schema_version")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as u32;
-    let mut entities: Vec<EntityData> = match valor.get("entities") {
-        Some(e) => serde_json::from_value(e.clone()).map_err(|e| e.to_string())?,
-        None => return Err("escena sin campo 'entities'".into()),
-    };
+    let archivo: EscenaArchivo = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let mut entities = archivo
+        .entities
+        .ok_or_else(|| "escena sin campo 'entities'".to_string())?;
     sincronizar_marca_camara_principal(&mut entities);
-    Ok((version, entities))
+    Ok((archivo.ui_schema_version, entities))
 }
 
 /// Sincroniza la marca propia `is_main` con el tag de Unity
