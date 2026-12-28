@@ -22207,9 +22207,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "SONDA post-CoreCLR inválida: ScriptHost no inicializó desde {}: {e}",
                 managed_dir.display()
             );
-            std::process::exit(3);
+            std::process::exit(86);
         }
-        log::info!("SONDA post-CoreCLR: ScriptHost inicializado, crash nativo ahora");
+        // Evidencia de runtime vivo, no solo de initialize Ok:
+        // ejecutar código gestionado real de la fachada y registrar
+        // cuánto devolvió. Sin eso la sonda sería circular (peces).
+        match host.list_script_classes() {
+            Some(json) if !json.is_empty() => log::info!(
+                "SONDA post-CoreCLR: ScriptHost inicializado, código gestionado ejecutado ({} bytes), crash nativo ahora",
+                json.len()
+            ),
+            _ => {
+                log::error!("SONDA post-CoreCLR inválida: sin respuesta gestionada");
+                std::process::exit(87);
+            }
+        }
         #[cfg(windows)]
         {
             let nulo = std::hint::black_box(0usize) as *mut u8;
