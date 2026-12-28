@@ -273,11 +273,14 @@ mod material_tests {
 
     static MATERIAL_FFI_LOCK: Mutex<()> = Mutex::new(());
 
+    type ColoresRecibidos =
+        std::sync::Arc<Mutex<Vec<(u64, i32, Option<[f32; 4]>)>>>;
+
     struct FakeMaterialBridge {
         jsons: Mutex<HashMap<u32, String>>,
         last_error: Mutex<String>,
         handle: u32,
-        property_colors: std::sync::Arc<Mutex<Vec<(u64, i32, Option<[f32; 4]>)>>>,
+        property_colors: ColoresRecibidos,
     }
 
     impl crate::bridge::MaterialBridge for FakeMaterialBridge {
