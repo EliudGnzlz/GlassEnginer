@@ -8967,6 +8967,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["vector_hash_z"] = r.VectorHashZ,
                     ["cursor_modo"] = r.CursorModo,
                     ["cursor_visible"] = r.CursorVisible,
+                    ["hud_contents"] = r.HudContents,
+                    ["hud_foraneo"] = r.HudForaneo,
+                    ["awake_vio_contents"] = r.AwakeVioContents,
                 });
             return EscribirUtf8EnBufer(json, bufer, capacidad);
         }

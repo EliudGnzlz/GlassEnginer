@@ -4271,6 +4271,7 @@ fn reconcile_spawned_scripts(
         return None;
     }
     let mut spawned_player: Option<(i32, u64)> = None;
+    let mut sobres_lote: Vec<(i32, String)> = Vec::new();
     // (1) Spawns con script pendientes. La cola se vacía con `mem::take`
     // ANTES de crear ninguna instancia: un Awake que spawnee con script
     // encola para el frame siguiente, sin tocar la lista en curso.
@@ -4344,6 +4345,7 @@ fn reconcile_spawned_scripts(
                     });
                     if let Some(sobre) = sobre {
                         let _ = script_host.apply_script_data(handle, &sobre);
+                        sobres_lote.push((handle, sobre.clone()));
                         sobres_reaplicar.push((handle, sobre));
                     }
                     // debug: una línea info por instancia con flush
@@ -4360,6 +4362,13 @@ fn reconcile_spawned_scripts(
                 ),
             }
         }
+    }
+    // Segunda pasada inmediata del lote de spawns (mismo motivo
+    // que en instantiate_scene_scripts): referencias entre
+    // hermanos del prefab/clon resuelven antes del Awake que
+    // update_all entrega este mismo frame.
+    for (handle, sobre) in &sobres_lote {
+        let _ = script_host.apply_script_data(*handle, sobre);
     }
     // (2) Huérfanos: instancias sin entidad y estado de animación de
     // entidades muertas. Sin esta pasada, cada entidad con script
@@ -12188,6 +12197,11 @@ let resueltos = if body.has_collider {
             .into_iter()
             .map(|(h, k)| ((k.generation, k.entity_id, k.class, k.occurrence), h))
             .collect();
+        // Sobres de este lote para la segunda pasada inmediata
+        // (ver al final): referencias a scripts hermanos que aún
+        // no existían en la primera pasada resuelven con el lote
+        // completo creado, antes de cualquier Awake de usuario.
+        let mut sobres_lote: Vec<(i32, String)> = Vec::new();
         for (entity_id, class_name, ocurrencia) in scripted {
             let ocurrencia = *ocurrencia as usize;
             if let Some(&handle) =
@@ -12230,6 +12244,7 @@ let resueltos = if body.has_collider {
                     });
                     if let Some(sobre) = sobre {
                         let _ = self.script_host.apply_script_data(handle, &sobre);
+                        sobres_lote.push((handle, sobre.clone()));
                         self.sobres_reaplicar.push((handle, sobre));
                     }
                     // El jugador se localiza por clase: es la única forma de
@@ -12244,6 +12259,16 @@ let resueltos = if body.has_collider {
                 }
                 Err(e) => log::warn!("No se pudo instanciar '{class_name}' para {entity_id}: {e}"),
             }
+        }
+        // Segunda pasada del lote, inmediata: en Unity todas las
+        // referencias serializadas resuelven antes del primer
+        // Awake. La reaplicación diferida al frame siguiente llega
+        // tarde para spawns (Awake corre en el update_all del
+        // mismo frame y ApplyScriptData rechaza ya despiertos con
+        // -3), así que el lote se reaplica aquí, con todos sus
+        // scripts ya creados y antes de update_all.
+        for (handle, sobre) in &sobres_lote {
+            let _ = self.script_host.apply_script_data(*handle, sobre);
         }
     }
 

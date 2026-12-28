@@ -342,9 +342,17 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             return -2;
         }
 
-        Wrapped.gameObject.ApplyHostInit(name, tag, active);
+        // Campos ANTES de aplicar `active`: ApplyHostInit puede
+        // reactivar el objeto (SetActive(true)) y eso despierta el
+        // Awake del usuario en el acto (NotifyActiveChanged ->
+        // EnsureAwake). En Unity la deserialización completa precede
+        // a Awake; despertar antes dejaba los campos serializados
+        // en null dentro de Awake/Start y la reaplicación posterior
+        // se rechazaba por ya despierto (-3): NRE deterministas de
+        // HUD al entrar en Play con instancias frescas (.142).
         if (fields.HasValue)
             SerializedFields.Apply(Wrapped, fields.Value, WarnOnce);
+        Wrapped.gameObject.ApplyHostInit(name, tag, active);
         return 0;
     }
 

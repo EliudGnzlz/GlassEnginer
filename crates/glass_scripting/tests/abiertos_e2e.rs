@@ -192,6 +192,11 @@ fn asertar(v: &serde_json::Value) {
     // Cursor fachada Locked + invisible.
     assert_eq!(conteo(v, "cursor_modo"), 1, "cursor Locked: {v}");
     assert_eq!(conteo(v, "cursor_visible"), 0, "cursor invisible: {v}");
+    // Cableado HUD .142: heredado privado, SerializeField de otra
+    // copia y Awake tras deserializar (sin NRE de HUD).
+    assert_eq!(conteo(v, "hud_contents"), 1, "m_Contents heredado: {v}");
+    assert_eq!(conteo(v, "hud_foraneo"), 1, "SerializeField foraneo: {v}");
+    assert_eq!(conteo(v, "awake_vio_contents"), 1, "Awake tras campos: {v}");
 }
 
 #[test]

@@ -461,6 +461,7 @@ internal static class SerializedFields
         string camel = char.ToLowerInvariant(resto[0]) + resto[1..];
         string[] candidatos =
         {
+            nombre,
             $"<{camel}>k__BackingField",
             $"m_{camel}",
             $"_{camel}",
@@ -499,10 +500,30 @@ internal static class SerializedFields
             {
                 if (campo.IsInitOnly || campo.IsDefined(typeof(NonSerializedAttribute), inherit: false))
                     continue;
-                if (campo.IsPublic || campo.IsDefined(typeof(SerializeField), inherit: false))
+                // [SerializeField] por identidad O por nombre: un
+                // campo privado heredado de una base precompilada
+                // (DLL de asmdef/paquete) trae el atributo de la
+                // copia de UnityEngine de ESA asamblea; exigir la
+                // identidad de la fachada lo declaraba desconocido
+                // (m_Contents de un contador HUD, .142) y el campo
+                // nacía null aunque Unity lo serializó.
+                if (campo.IsPublic || TieneSerializeField(campo))
                     yield return campo;
             }
         }
+    }
+
+    private static bool TieneSerializeField(FieldInfo campo)
+    {
+        if (campo.IsDefined(typeof(SerializeField), inherit: false))
+            return true;
+        foreach (CustomAttributeData atributo in campo.CustomAttributes)
+        {
+            string nombre = atributo.AttributeType.Name;
+            if (nombre is "SerializeField" or "SerializeFieldAttribute")
+                return true;
+        }
+        return false;
     }
 
     // null si el tipo es convertible; si no, la razón.

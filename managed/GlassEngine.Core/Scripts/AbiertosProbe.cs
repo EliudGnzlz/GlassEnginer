@@ -104,6 +104,44 @@ namespace GlassEngine.Core.Scripts
             }
         }
 
+        // ---- Cableado HUD sintético (frente .142) ----
+        // Atributo con el nombre de Unity pero de OTRA copia: simula
+        // el [SerializeField] de una base precompilada (DLL de
+        // paquete), cuya identidad no es la de la fachada.
+        public sealed class SerializeFieldAttribute : System.Attribute
+        {
+        }
+
+        public abstract class ContadorBase : MonoBehaviour
+        {
+            [UnityEngine.SerializeField]
+            private GameObject? m_Contents;
+
+            public GameObject? Contents => m_Contents;
+        }
+
+        public sealed class ContadorHud : ContadorBase
+        {
+            [SerializeField]
+            private GameObject? m_Foraneo;
+
+            public GameObject? Foraneo => m_Foraneo;
+        }
+
+        [ExecuteAlways]
+        public sealed class ContadorAwake : MonoBehaviour
+        {
+            [UnityEngine.SerializeField]
+            private GameObject? m_Contents;
+
+            public static int AwakeVioContents = -1;
+
+            private void Awake()
+            {
+                AwakeVioContents = m_Contents is not null ? 1 : 0;
+            }
+        }
+
         /// <summary>Valores medidos del escenario, tal cual salen.</summary>
         public sealed class Resultado
         {
@@ -119,6 +157,9 @@ namespace GlassEngine.Core.Scripts
             public float VectorHashX, VectorHashY, VectorHashZ;
             public int CursorModo;
             public int CursorVisible;
+            public int HudContents;
+            public int HudForaneo;
+            public int AwakeVioContents;
         }
 
         private const string Ns = "GlassEngine.Core.Scripts";
@@ -203,6 +244,43 @@ namespace GlassEngine.Core.Scripts
             r.CursorVisible = Cursor.visible ? 1 : 0;
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
+
+            // Cableado HUD: campo privado heredado m_Contents y
+            // campo privado con [SerializeField] de otra copia,
+            // ambos referencias de escena ($ref entity) como las
+            // emite el ripper. Antes: m_Foraneo se ignoraba
+            // ("no tiene un campo serializable") y nacía null.
+            var contenido = new GameObject("SondaHudContenido");
+            string hudJson = "{\"m_Contents\":{\"$ref\":{\"entity\":"
+                + contenido.EntityId
+                + "}},\"m_Foraneo\":{\"$ref\":{\"entity\":"
+                + contenido.EntityId + "}}}";
+            var contador = new ContadorHud();
+            using (JsonDocument doc = JsonDocument.Parse(hudJson))
+                Hosting.SerializedFields.Apply(contador, doc.RootElement, Warn);
+            r.HudContents = contador.Contents is not null ? 1 : 0;
+            r.HudForaneo = contador.Foraneo is not null ? 1 : 0;
+
+            // Orden sobre/Awake: reactivar al aplicar el sobre no
+            // puede despertar Awake antes de los campos (Unity
+            // deserializa primero). Antes Awake veía m_Contents
+            // null (NRE en el HUD real) y la reaplicación llegaba
+            // rechazada por ya despierto.
+            ContadorAwake.AwakeVioContents = -1;
+            var goContador = new GameObject("SondaHudAwake");
+            var host = new Hosting.MonoBehaviourHost(typeof(ContadorAwake))
+            {
+                EntityId = goContador.EntityId,
+            };
+            host.Awake();
+            goContador.SetActive(false);
+            string sobre = "{\"v\":1,\"name\":\"SondaHudAwake\",\"active\":true,"
+                + "\"fields\":{\"m_Contents\":{\"$ref\":{\"entity\":"
+                + contenido.EntityId + "}}}}";
+            host.ApplyScriptData(System.Text.Encoding.UTF8.GetBytes(sobre));
+            r.AwakeVioContents = ContadorAwake.AwakeVioContents;
+            UnityEngine.Object.Destroy(contenido);
+            UnityEngine.Object.Destroy(goContador);
 
             return r;
         }
