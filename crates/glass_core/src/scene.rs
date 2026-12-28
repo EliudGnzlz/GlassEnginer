@@ -5907,32 +5907,66 @@ impl SceneState {
         // Descendientes por `children` Y por puntero `parent`: si ambas
         // listas discrepan (escena importada/editada a mano), seguir
         // solo `children` dejaba hijos vivos con el padre borrado.
-        let mut por_padre: std::collections::HashMap<u64, Vec<u64>> =
-            std::collections::HashMap::new();
-        for e in &self.entities {
-            if let Some(pid) = e.parent {
-                por_padre.entry(pid).or_default().push(e.id);
-            }
-        }
+        // Sin construir un mapa padre->hijos de TODA la escena en
+        // cada Destroy (O(n) con asignaciones por llamada; un
+        // teardown destruyendo objeto a objeto quedaba O(n²) con
+        // constante alta): primero el subárbol por `children`, y
+        // después barridos simples buscando huérfanos cuyo `parent`
+        // apunte a lo ya borrado, hasta que no aparezca ninguno.
         let mut removed = Vec::new();
         let mut vistos: std::collections::HashSet<u64> = std::collections::HashSet::new();
         let mut stack = vec![id];
-        while let Some(curr) = stack.pop() {
-            if !vistos.insert(curr) {
-                continue;
+        loop {
+            while let Some(curr) = stack.pop() {
+                if !vistos.insert(curr) {
+                    continue;
+                }
+                let Some(e) = self.get_entity(curr) else {
+                    continue;
+                };
+                stack.extend(e.children.iter().copied());
+                if self.remove_at_index(curr) {
+                    removed.push(curr);
+                }
             }
-            let Some(e) = self.get_entity(curr) else {
-                continue;
-            };
-            stack.extend(e.children.iter().copied());
-            if let Some(hijos) = por_padre.get(&curr) {
-                stack.extend(hijos.iter().copied());
+            // Huérfanos por puntero parent no listados en children.
+            let mut nuevos = false;
+            for e in &self.entities {
+                if let Some(pid) = e.parent {
+                    if vistos.contains(&pid) && !vistos.contains(&e.id) {
+                        stack.push(e.id);
+                        nuevos = true;
+                    }
+                }
             }
-            if self.remove_at_index(curr) {
-                removed.push(curr);
+            if !nuevos {
+                break;
             }
         }
         removed
+    }
+
+    /// Consulta DontDestroyOnLoad caminando la cadena de padres con
+    /// el índice id->posición: O(profundidad), sin construir un
+    /// mapa de toda la escena por consulta (la purga de colas de
+    /// layout al entrar en teardown la llama por raíz encolada y
+    /// el mapa por llamada dejaba ese paso en O(raíces × entidades)).
+    /// `None` si la entidad no existe.
+    pub fn es_dont_destroy_on_load(&self, entity_id: u64) -> Option<bool> {
+        let mut actual = self.get_entity(entity_id)?;
+        let mut visitados: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        loop {
+            if actual.dont_destroy_on_load {
+                return Some(true);
+            }
+            if !visitados.insert(actual.id) {
+                return Some(false);
+            }
+            match actual.parent.and_then(|padre| self.get_entity(padre)) {
+                Some(padre) => actual = padre,
+                None => return Some(false),
+            }
+        }
     }
 
     /// Comprueba si `candidate_ancestor` es antecesor de `descendant_id` para evitar ciclos

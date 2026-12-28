@@ -207,6 +207,17 @@ public static class RuntimeBridge
     private static readonly Dictionary<(ulong EntityId, string Clase, uint Occurrence, ulong Generation), int>
         _indiceInstancias = new();
 
+    // Índice entidad -> handles vivos: Destroy(gameObject) finaliza
+    // las instancias del subárbol y Destroy(componente) la suya; sin
+    // índice cada Destroy barría _instances entero, y un teardown
+    // donde cada OnDestroy destruye su objeto (limpieza típica
+    // estilo Unity) quedaba O(I²). Se mantiene en cada alta/baja y
+    // se reconstruye en bloque con el de identidad; si el conteo no
+    // cuadra con _instances (alta por una vía no indexada), el
+    // primer uso lo reconstruye antes de leerlo.
+    private static readonly Dictionary<ulong, HashSet<int>> _handlesPorEntidad = new();
+    private static int _handlesIndexados;
+
     // Generación de escena vigente: la fija CreateScriptInstanceEx
     // (nunca retrocede) y PurgarGeneracion; el export clásico crea
     // con ocurrencia 0 y esta generación.
@@ -6832,6 +6843,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             handle = _nextHandle++;
             _instances[handle] = instance;
             _indiceInstancias[clave] = handle;
+            RegistrarHandleEntidad(handle, entityId);
             if (generation > _generacionActual)
                 _generacionActual = generation;
         }
@@ -6856,6 +6868,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             lock (_sync)
             {
                 _instances.Remove(handle);
+                QuitarHandleEntidad(handle, entityId);
                 if (_indiceInstancias.TryGetValue(clave, out int registrado)
                     && registrado == handle)
                     _indiceInstancias.Remove(clave);
@@ -6893,11 +6906,49 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private static void ReconstruirIndiceInstancias()
     {
         _indiceInstancias.Clear();
+        _handlesPorEntidad.Clear();
+        _handlesIndexados = 0;
         foreach (KeyValuePair<int, GlassBehaviour> par in _instances)
         {
             if (par.Value.ClassName.Length > 0)
                 _indiceInstancias[ClaveDe(par.Value)] = par.Key;
+            RegistrarHandleEntidad(par.Key, par.Value.EntityId);
         }
+    }
+
+    /// <summary>Alta en el índice por entidad. Llamar con _sync.</summary>
+    private static void RegistrarHandleEntidad(int handle, ulong entityId)
+    {
+        if (!_handlesPorEntidad.TryGetValue(entityId, out HashSet<int>? handles))
+        {
+            handles = new HashSet<int>();
+            _handlesPorEntidad[entityId] = handles;
+        }
+        if (handles.Add(handle))
+            _handlesIndexados++;
+    }
+
+    /// <summary>Baja del índice por entidad. Llamar con _sync.</summary>
+    private static void QuitarHandleEntidad(int handle, ulong entityId)
+    {
+        if (_handlesPorEntidad.TryGetValue(entityId, out HashSet<int>? handles)
+            && handles.Remove(handle))
+        {
+            _handlesIndexados--;
+            if (handles.Count == 0)
+                _handlesPorEntidad.Remove(entityId);
+        }
+    }
+
+    /// <summary>
+    /// Índice por entidad listo para leer: si el conteo no cuadra
+    /// con _instances se reconstruye en bloque una vez. Llamar con
+    /// _sync.
+    /// </summary>
+    private static void AsegurarIndiceEntidad()
+    {
+        if (_handlesIndexados != _instances.Count)
+            ReconstruirIndiceInstancias();
     }
 
     /// <summary>
@@ -6913,6 +6964,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 instancia.Destruido = true;
             _instances.Clear();
             _indiceInstancias.Clear();
+            _handlesPorEntidad.Clear();
+            _handlesIndexados = 0;
             // Las instancias StateMachineBehaviour pertenecen al mismo
             // ensamblado/generación: se reconstruyen al siguiente uso.
             _smbRegistros.Clear();
@@ -8591,6 +8644,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         lock (_sync)
         {
             _instances.Remove(handle, out inst);
+            if (inst is not null)
+                QuitarHandleEntidad(handle, inst.EntityId);
             if (inst is not null
                 && _indiceInstancias.TryGetValue(ClaveDe(inst), out int registrado)
                 && registrado == handle)
@@ -8633,10 +8688,19 @@ public static int UiSetPivot(ulong entityId, float x, float y)
 
         lock (_sync)
         {
-            foreach (var par in _instances)
+            // Por el índice entidad -> handles: recoger solo las
+            // instancias del subárbol, sin barrer _instances entero
+            // en cada Destroy (O(I) por llamada, O(I²) en teardown).
+            AsegurarIndiceEntidad();
+            foreach (ulong id in conjunto)
             {
-                if (conjunto.Contains(par.Value.EntityId))
-                    recogidos.Add((par.Key, par.Value));
+                if (!_handlesPorEntidad.TryGetValue(id, out HashSet<int>? handles))
+                    continue;
+                foreach (int handle in handles)
+                {
+                    if (_instances.TryGetValue(handle, out GlassBehaviour? instancia))
+                        recogidos.Add((handle, instancia));
+                }
             }
             // Orden determinista: post-orden de entidades del llamador
             // (hijos antes que el padre) y handle ascendente dentro de
@@ -8649,6 +8713,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             foreach (var (handle, instanciaRecogida) in recogidos)
             {
                 _instances.Remove(handle);
+                QuitarHandleEntidad(handle, instanciaRecogida.EntityId);
                 if (_indiceInstancias.TryGetValue(ClaveDe(instanciaRecogida), out int registrado)
                     && registrado == handle)
                     _indiceInstancias.Remove(ClaveDe(instanciaRecogida));
@@ -8680,17 +8745,24 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         int? handleEncontrado = null;
         lock (_sync)
         {
-            foreach (var par in _instances)
+            // Solo los handles de su entidad, no _instances entero.
+            AsegurarIndiceEntidad();
+            if (_handlesPorEntidad.TryGetValue(instancia.EntityId, out HashSet<int>? handles))
             {
-                if (ReferenceEquals(par.Value, instancia))
+                foreach (int handle in handles)
                 {
-                    handleEncontrado = par.Key;
-                    break;
+                    if (_instances.TryGetValue(handle, out GlassBehaviour? candidata)
+                        && ReferenceEquals(candidata, instancia))
+                    {
+                        handleEncontrado = handle;
+                        break;
+                    }
                 }
             }
             if (handleEncontrado is { } h)
             {
                 _instances.Remove(h);
+                QuitarHandleEntidad(h, instancia.EntityId);
                 if (_indiceInstancias.TryGetValue(ClaveDe(instancia), out int registrado)
                     && registrado == h)
                     _indiceInstancias.Remove(ClaveDe(instancia));
@@ -8968,6 +9040,45 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     }
 
     /// <summary>
+    /// Export opcional (sonda E2E Stop/teardown): JSON con los
+    /// contadores reales de SondaStopTeardown (Awake/OnDisable/
+    /// OnDestroy entregados y búsquedas sin resultado) e instancias
+    /// vivas en el registro. Solo lee: idempotente ante la doble
+    /// invocación del protocolo de búfer. Sin GLASS_STOP_PROBE=1
+    /// devuelve -3 sin tocar nada.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "StopTeardownProbe")]
+    public static int StopTeardownProbe(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            if (Environment.GetEnvironmentVariable("GLASS_STOP_PROBE") != "1")
+                return -3;
+            int vivas;
+            lock (_sync)
+            {
+                vivas = _instances.Count;
+            }
+            string json = System.Text.Json.JsonSerializer.Serialize(
+                new Dictionary<string, object?>
+                {
+                    ["awake"] = Scripts.SondaStopTeardown.AwakeCount,
+                    ["on_disable"] = Scripts.SondaStopTeardown.OnDisableCount,
+                    ["on_destroy"] = Scripts.SondaStopTeardown.OnDestroyCount,
+                    ["busquedas_sin_resultado"] =
+                        Scripts.SondaStopTeardown.BusquedasSinResultado,
+                    ["vivas"] = vivas,
+                });
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"StopTeardownProbe falló: {ex.Message}");
+            return -3;
+        }
+    }
+
+    /// <summary>
     /// Export opcional (sonda E2E layout-ui): ejecuta el escenario
     /// dorado de LayoutDoradoProbe (padre 200x100 HorizontalLayoutGroup
     /// spacing 10, 3 hijos 50x20, hijo1 ignoreLayout) y devuelve como
@@ -9233,6 +9344,15 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         bool todo = supervivientes is null;
         int totalDestruidos = 0;
         int fallidos = 0;
+        // Perfil por fase del teardown (Stop/cambio de escena corre
+        // síncrono en el hilo principal): sin esto, un Stop de
+        // minutos en campo no dice si el tiempo va en recoger
+        // condenados, en los OnDisable/OnDestroy del usuario o en
+        // la limpieza de registros. Se acumula entre pasadas y se
+        // loguea al final con los conteos.
+        var relojTeardown = System.Diagnostics.Stopwatch.StartNew();
+        double msFoto = 0, msOnDisable = 0, msOnDestroy = 0, msLimpieza = 0;
+        int pasadasTeardown = 0;
         EntrarTeardown();
         try
         {
@@ -9247,6 +9367,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
 
             for (int pasada = 0; pasada < MaxPasadasTeardown; pasada++)
             {
+                pasadasTeardown++;
+                long tFoto = System.Diagnostics.Stopwatch.GetTimestamp();
                 // Supervivientes efectivos: los pedidos más las
                 // entidades ya selladas con la generación nueva.
                 HashSet<ulong>? efectivos = null;
@@ -9370,6 +9492,11 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 }
                 foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host in hostsCondenados)
                 {
+                    // El wrapper del huésped ya se escaneó arriba si
+                    // estaba en el mapa de entidades condenado; solo
+                    // falta el huésped cuyo wrapper no está en el mapa.
+                    if (wrappersCondenados.ContainsKey(host.EntityId))
+                        continue;
                     UnityEngine.GameObject? goHost = host.Wrapped.gameObject;
                     if (goHost is null)
                         continue;
@@ -9399,6 +9526,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 }
                 destruidosPasada += codigoCondenado.Count;
 
+                msFoto += MsDesde(tFoto);
+                long tOnDisable = System.Diagnostics.Stopwatch.GetTimestamp();
                 // --- Fase 1: OnDisable de todos los condenados ---
                 foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host in hostsCondenados)
                 {
@@ -9422,6 +9551,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 foreach (UnityEngine.MonoBehaviour mb in codigoCondenado)
                     GlassEngine.Core.Hosting.CicloVidaCodigo.EntregarOnDisableEnBloque(mb);
 
+                msOnDisable += MsDesde(tOnDisable);
+                long tOnDestroy = System.Diagnostics.Stopwatch.GetTimestamp();
                 // --- Fase 2: OnDestroy de todos los condenados ---
                 foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host in hostsCondenados)
                 {
@@ -9446,6 +9577,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 foreach (UnityEngine.MonoBehaviour mb in codigoCondenado)
                     GlassEngine.Core.Hosting.CicloVidaCodigo.DestruirEnBloque(mb);
 
+                msOnDestroy += MsDesde(tOnDestroy);
+                long tLimpieza = System.Diagnostics.Stopwatch.GetTimestamp();
                 totalDestruidos += destruidosPasada;
 
                 // --- Limpieza en bloque (sin Remove por objeto) ---
@@ -9491,6 +9624,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 GlassEngine.Core.Hosting.ScriptInspect.PurgarEntidades(
                     entidadesCondenadas, supervivientesCache);
 
+                msLimpieza += MsDesde(tLimpieza);
                 if (todo)
                 {
                     bool registrosVacios;
@@ -9536,6 +9670,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 }
             }
 
+            Log(2, $"Teardown/purga: {totalDestruidos} destruidos en {relojTeardown.Elapsed.TotalMilliseconds:F1} ms (foto {msFoto:F1} ms, OnDisable {msOnDisable:F1} ms, OnDestroy {msOnDestroy:F1} ms, limpieza {msLimpieza:F1} ms, {pasadasTeardown} pasada(s), todo={(todo ? "sí" : "no")}).");
             return (totalDestruidos, fallidos);
         }
         finally
@@ -9543,6 +9678,10 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             SalirTeardown();
         }
     }
+
+    private static double MsDesde(long t0)
+        => (System.Diagnostics.Stopwatch.GetTimestamp() - t0)
+            * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
     // Punto de entrada del clic de botón del Canvas: Rust (glass_scripting)
     // lo resuelve de forma tolerante — un ensamblado sin este método arranca

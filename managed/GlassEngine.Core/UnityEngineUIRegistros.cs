@@ -10,16 +10,35 @@ namespace UnityEngine.UI
     {
         private static readonly List<Graphic> _graficos = new();
 
+        // Espejo de pertenencia: registrar/desregistrar miles de
+        // gráficos de canvas es O(1); la baja es perezosa (sale de
+        // la lista al leerla) para no pagar List.Remove O(n) por
+        // gráfico en teardown.
+        private static readonly HashSet<Graphic> _registrados =
+            new(ReferenceEqualityComparer.Instance);
+        private static bool _listaSucia;
+
         public static void RegisterGraphicForCanvas(Canvas canvas, Graphic graphic)
         {
-            if (graphic != null && !_graficos.Contains(graphic))
+            if (graphic != null && _registrados.Add(graphic))
                 _graficos.Add(graphic);
         }
 
-        public static void UnregisterGraphicForCanvas(Canvas canvas, Graphic graphic) =>
-            _graficos.Remove(graphic);
+        public static void UnregisterGraphicForCanvas(Canvas canvas, Graphic graphic)
+        {
+            if (graphic != null && _registrados.Remove(graphic))
+                _listaSucia = true;
+        }
 
-        public static IList<Graphic> GetGraphicsForCanvas(Canvas canvas) => _graficos;
+        public static IList<Graphic> GetGraphicsForCanvas(Canvas canvas)
+        {
+            if (_listaSucia)
+            {
+                _graficos.RemoveAll(g => !_registrados.Contains(g));
+                _listaSucia = false;
+            }
+            return _graficos;
+        }
     }
 
     /// <summary>
@@ -83,6 +102,18 @@ namespace UnityEngine.UI
         private readonly List<ICanvasElement> _graficosElementos = new();
         private readonly List<Graphic> _sucios = new();
 
+        // Espejos de pertenencia de las tres colas: registrar es
+        // O(1) (sin Contains O(n) por elemento) y desregistrar solo
+        // quita del espejo; el drenaje salta lo desregistrado. Sin
+        // esto, ensuciar/desregistrar un canvas de miles de
+        // elementos quedaba O(n²).
+        private readonly HashSet<ICanvasElement> _layoutSet =
+            new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<ICanvasElement> _graficosSet =
+            new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<Graphic> _suciosSet =
+            new(ReferenceEqualityComparer.Instance);
+
         // Reentrancia: ForceUpdateCanvases o un suscriptor que
         // dispare la fase dentro de la fase no la re-ejecuta; la
         // pasada en curso ya drena lo que se ensucie.
@@ -105,22 +136,24 @@ namespace UnityEngine.UI
         // sigue existiendo para el ciclo de suciedad.
         public static void RegisterCanvasElementForLayoutRebuild(ICanvasElement element)
         {
-            if (element != null && !_instancia._layout.Contains(element))
+            if (element != null && _instancia._layoutSet.Add(element))
                 _instancia._layout.Add(element);
         }
 
         public static void RegisterCanvasElementForGraphicRebuild(ICanvasElement element)
         {
-            if (element != null && !_instancia._graficosElementos.Contains(element))
+            if (element != null && _instancia._graficosSet.Add(element))
                 _instancia._graficosElementos.Add(element);
         }
 
         public static void UnRegisterCanvasElementForRebuild(ICanvasElement element)
         {
-            _instancia._layout.Remove(element);
-            _instancia._graficosElementos.Remove(element);
+            // Baja perezosa: fuera de los espejos; las listas se
+            // filtran al drenar (sin List.Remove O(n) por elemento).
+            _instancia._layoutSet.Remove(element);
+            _instancia._graficosSet.Remove(element);
             if (element is Graphic grafico)
-                _instancia._sucios.Remove(grafico);
+                _instancia._suciosSet.Remove(grafico);
         }
 
         /// <summary>Como en Unity: true mientras la fase drena layout.</summary>
@@ -132,7 +165,7 @@ namespace UnityEngine.UI
         /// <summary>Marca un gráfico para reconstrucción.</summary>
         internal void RegistrarSucio(Graphic grafico)
         {
-            if (grafico != null && !_sucios.Contains(grafico))
+            if (grafico != null && _suciosSet.Add(grafico))
                 _sucios.Add(grafico);
         }
 
@@ -167,8 +200,8 @@ namespace UnityEngine.UI
 
                 for (int pasada = 0; pasada < MaxPasadasFase; pasada++)
                 {
-                    if (_layout.Count == 0 && _graficosElementos.Count == 0
-                        && _sucios.Count == 0)
+                    if (_layoutSet.Count == 0 && _graficosSet.Count == 0
+                        && _suciosSet.Count == 0)
                         break;
                     reconstruidos += DrenarLayout(ref fallos);
                     reconstruidos += DrenarGraficos(ref fallos);
@@ -187,13 +220,15 @@ namespace UnityEngine.UI
             if (_layout.Count == 0) return 0;
             var copia = _layout.ToArray();
             _layout.Clear();
+            var vigentes = new HashSet<ICanvasElement>(_layoutSet, ReferenceEqualityComparer.Instance);
+            _layoutSet.Clear();
             int hechos = 0;
             _reconstruyendoLayout = true;
             try
             {
                 foreach (var elemento in copia)
                 {
-                    if (elemento == null)
+                    if (elemento == null || !vigentes.Contains(elemento))
                         continue;
                     try
                     {
@@ -224,15 +259,19 @@ namespace UnityEngine.UI
             if (_graficosElementos.Count == 0 && _sucios.Count == 0) return 0;
             var elementos = _graficosElementos.ToArray();
             _graficosElementos.Clear();
+            var vigentes = new HashSet<ICanvasElement>(_graficosSet, ReferenceEqualityComparer.Instance);
+            _graficosSet.Clear();
             var sucios = _sucios.ToArray();
             _sucios.Clear();
+            var suciosVigentes = new HashSet<Graphic>(_suciosSet, ReferenceEqualityComparer.Instance);
+            _suciosSet.Clear();
             int hechos = 0;
             _reconstruyendoGraficos = true;
             try
             {
                 foreach (var elemento in elementos)
                 {
-                    if (elemento == null)
+                    if (elemento == null || !vigentes.Contains(elemento))
                         continue;
                     try
                     {
@@ -252,7 +291,7 @@ namespace UnityEngine.UI
                 }
                 foreach (var grafico in sucios)
                 {
-                    if (grafico == null)
+                    if (grafico == null || !suciosVigentes.Contains(grafico))
                         continue;
                     try
                     {

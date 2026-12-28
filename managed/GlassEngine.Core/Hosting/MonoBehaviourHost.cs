@@ -82,6 +82,13 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
 
     internal HostState State { get; private set; } = HostState.Created;
 
+    // Nodo y secuencia en MonoBehaviourRegistry: quitar un host es
+    // O(1) por su nodo (una List.Remove por host dejaba el teardown
+    // O(n²)) y la secuencia conserva el orden de alta al recoger
+    // candidatos por tipo desde el índice.
+    internal System.Collections.Generic.LinkedListNode<MonoBehaviourHost>? NodoRegistro;
+    internal long SecuenciaRegistro;
+
     internal CoroutineScheduler Coroutines { get; }
 
     private bool IsActiveAndEnabled => Wrapped.enabled && Wrapped.gameObject.activeInHierarchy;

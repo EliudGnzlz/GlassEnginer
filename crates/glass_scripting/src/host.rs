@@ -818,6 +818,11 @@ type LayoutDoradoProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// del bloque abiertos (grafo/arma SerializeReference, vector
 /// Animator, cursor). Solo responde con GLASS_ABIERTOS=1. Opcional.
 type AbiertosProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
+/// StopTeardownProbe(búfer, capacidad) -> i32: JSON de la sonda E2E
+/// de Stop/teardown (contadores Awake/OnDisable/OnDestroy de
+/// SondaStopTeardown). Solo responde con GLASS_STOP_PROBE=1.
+/// Opcional.
+type StopTeardownProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// SmbProbeRun(búfer, capacidad) -> i32: JSON de la sonda E2E de
 /// StateMachineBehaviour. Solo responde con GLASS_SMB=1. Opcional.
 type SmbProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
@@ -1042,6 +1047,8 @@ pub struct ScriptHost {
     layout_dorado_probe_fn: Option<LayoutDoradoProbeFn>,
     /// Opcional (bloque abiertos): sonda E2E gated por entorno.
     abiertos_probe_fn: Option<AbiertosProbeFn>,
+    /// Opcional (Stop/teardown): sonda E2E gated por entorno.
+    stop_teardown_probe_fn: Option<StopTeardownProbeFn>,
     /// Opcional (StateMachineBehaviour): sonda E2E gated por entorno.
     smb_probe_fn: Option<SmbProbeFn>,
     /// Opcional: fachadas anteriores no exportan el despacho SMB.
@@ -1172,6 +1179,7 @@ impl ScriptHost {
             canvas_ddol_probe_fn: None,
             layout_dorado_probe_fn: None,
             abiertos_probe_fn: None,
+            stop_teardown_probe_fn: None,
             smb_probe_fn: None,
             state_machine_behaviour_fn: None,
             contact_event_fn: None,
@@ -2903,6 +2911,13 @@ impl ScriptHost {
             )
             .ok()
             .map(|f| *f);
+        self.stop_teardown_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<StopTeardownProbeFn>(
+                bridge_type,
+                pdcstr!("StopTeardownProbe"),
+            )
+            .ok()
+            .map(|f| *f);
         self.smb_probe_fn = loader
             .get_function_with_unmanaged_callers_only::<SmbProbeFn>(
                 bridge_type,
@@ -3409,6 +3424,13 @@ impl ScriptHost {
     /// en C#). `None` sin export o sin GLASS_ABIERTOS=1.
     pub fn abiertos_probe(&mut self) -> Option<String> {
         let f = self.abiertos_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
+    }
+
+    /// JSON de la sonda E2E de Stop/teardown (contadores medidos
+    /// en C#). `None` sin export o sin GLASS_STOP_PROBE=1.
+    pub fn stop_teardown_probe(&mut self) -> Option<String> {
+        let f = self.stop_teardown_probe_fn?;
         leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 

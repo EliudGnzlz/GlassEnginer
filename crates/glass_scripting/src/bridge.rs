@@ -99,6 +99,21 @@ pub trait SceneBridge: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Número de hijos directos sin clonar la lista: recorrer un
+    /// subárbol pedía childCount + GetChild(i) por nodo y cada
+    /// llamada clonaba el Vec de hijos (O(k²) en un padre con k
+    /// hijos, típico canvas). Por defecto cae a get_children; el
+    /// puente de la app lo sobrescribe leyendo la escena en sitio.
+    fn get_child_count(&self, entity_id: u64) -> usize {
+        self.get_children(entity_id).len()
+    }
+
+    /// Hijo directo por índice sin clonar la lista (ver
+    /// get_child_count). `None` si no existe.
+    fn get_child(&self, entity_id: u64, index: usize) -> Option<u64> {
+        self.get_children(entity_id).get(index).copied()
+    }
+
     /// Nombre real de la entidad en la escena (F-Dungeon): los
     /// wrappers que la fachada crea al enumerar la jerarquía
     /// necesitan el nombre verdadero, no «Entity».
@@ -1458,12 +1473,22 @@ pub(crate) fn read_entity_parent(entity_id: u64) -> Option<u64> {
     }
 }
 
-/// Hijos directos de la entidad (F-Dungeon), en orden de escena.
-pub(crate) fn read_entity_children(entity_id: u64) -> Vec<u64> {
+/// Número de hijos directos sin clonar la lista (recorrido de
+/// subárbol en teardown/SetActive/GetComponentsInChildren).
+pub(crate) fn read_entity_child_count(entity_id: u64) -> usize {
     if let Ok(cell) = get_bridge_cell().read() {
-        cell.get_children(entity_id)
+        cell.get_child_count(entity_id)
     } else {
-        Vec::new()
+        0
+    }
+}
+
+/// Hijo directo por índice sin clonar la lista.
+pub(crate) fn read_entity_child(entity_id: u64, index: usize) -> Option<u64> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.get_child(entity_id, index)
+    } else {
+        None
     }
 }
 

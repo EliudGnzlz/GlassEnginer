@@ -247,16 +247,27 @@ namespace UnityEngine.UI
 
     public abstract class Graphic : UIBehaviour, ICanvasElement
     {
-        // Registro vivo de gráficos para GraphicRaycaster (hit-test real).
-        internal static readonly System.Collections.Generic.List<Graphic> Registro =
-            new System.Collections.Generic.List<Graphic>();
+        // Registro vivo de gráficos para GraphicRaycaster (hit-test
+        // real). Enlazada con nodo por gráfico: OnEnable/OnDisable
+        // de miles de elementos de canvas son O(1), no el O(n) de
+        // List.Contains/Remove que dejaba Play/Stop en O(n²).
+        internal static readonly System.Collections.Generic.LinkedList<Graphic> Registro =
+            new System.Collections.Generic.LinkedList<Graphic>();
+
+        private System.Collections.Generic.LinkedListNode<Graphic>? _nodoRegistro;
 
         protected override void OnEnable()
         {
-            if (!Registro.Contains(this)) Registro.Add(this);
+            if (_nodoRegistro is null)
+                _nodoRegistro = Registro.AddLast(this);
         }
 
-        protected override void OnDisable() => Registro.Remove(this);
+        protected override void OnDisable()
+        {
+            if (_nodoRegistro is not null && _nodoRegistro.List is not null)
+                Registro.Remove(_nodoRegistro);
+            _nodoRegistro = null;
+        }
 
         // El material gráfico por defecto lo proporciona el motor.
         public static Material defaultGraphicMaterial => null;

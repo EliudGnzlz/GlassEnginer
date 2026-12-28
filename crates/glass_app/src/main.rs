@@ -1355,6 +1355,23 @@ impl SceneBridge for EngineSceneBridge {
             .unwrap_or_default()
     }
 
+    fn get_child_count(&self, entity_id: u64) -> usize {
+        let Ok(state) = self.scene_state.lock() else {
+            return 0;
+        };
+        state
+            .get_entity(entity_id)
+            .map(|e| e.children.len())
+            .unwrap_or(0)
+    }
+
+    fn get_child(&self, entity_id: u64, index: usize) -> Option<u64> {
+        let state = self.scene_state.lock().ok()?;
+        state
+            .get_entity(entity_id)
+            .and_then(|e| e.children.get(index).copied())
+    }
+
     fn get_entity_name(&self, entity_id: u64) -> Option<String> {
         let state = self.scene_state.lock().ok()?;
         let ent = state.get_entity(entity_id)?;
@@ -3827,7 +3844,7 @@ impl SceneBridge for EngineSceneBridge {
     /// responde lo que traía autorado (sin marca de Play).
     fn is_dont_destroy_on_load(&self, entity_id: u64) -> Option<bool> {
         let state = self.scene_state.lock().ok()?;
-        glass_core::scenes::es_dont_destroy_on_load(&state.entities, entity_id)
+        state.es_dont_destroy_on_load(entity_id)
     }
 
     /// Clonación en tiempo de juego (PS-3, `Object.Instantiate`): la
@@ -11605,6 +11622,8 @@ fn lanzar_hub_al_salir() {
         // OnDisable/OnDestroy resucitaban lo destruido.
         let t = std::time::Instant::now();
         self.script_host.destroy_all_instances();
+        let ms_destroy = t.elapsed().as_secs_f32() * 1000.0;
+        let t = std::time::Instant::now();
         // Domain reload equivalente también al salir de Play (Unity
         // recarga el dominio en ambos sentidos): los estáticos de
         // usuario vuelven a su inicializador para Edit, no quedan
@@ -11617,7 +11636,7 @@ fn lanzar_hub_al_salir() {
                 "Stop: fachada sin ResetUserStatics; los estáticos de usuario sobreviven (fallback declarado)."
             ),
         }
-        let ms_destroy = t.elapsed().as_secs_f32() * 1000.0;
+        let ms_reset = t.elapsed().as_secs_f32() * 1000.0;
         self.sobres_reaplicar.clear();
         if let Ok(mut q) = self.pending_script_spawns.lock() {
             q.clear();
@@ -11659,10 +11678,11 @@ fn lanzar_hub_al_salir() {
         // lightmaps de esa; la escena restaurada republica los suyos.
         self.publicar_lightmaps_escena_actual();
         log::info!(
-            "Stop: escena restaurada a su estado previo a Play ({} entidades) en {:.1} ms (destroy {:.1} ms, física {:.1} ms).",
+            "Stop: escena restaurada a su estado previo a Play ({} entidades) en {:.1} ms (destroy {:.1} ms, reset estáticos {:.1} ms, física {:.1} ms).",
             num_entidades,
             t_total.elapsed().as_secs_f32() * 1000.0,
             ms_destroy,
+            ms_reset,
             ms_fisica
         );
     }
