@@ -613,3 +613,77 @@ jobs:
             throw 'El vigilante escribio tras una muerte limpia.'
           }
           Write-Host 'Sonda limpio OK: muerte limpia sin informe, como debe ser.'
+
+      # Ventana spawn->job cerrada (.142): el hijo vigilado nace
+      # suspendido (CREATE_SUSPENDED), entra al job kill-on-close y
+      # solo entonces se reanuda. Sonda job-suspendido: en su primer
+      # codigo el hijo ya esta en el job kill-on-close (exit 0; 42
+      # si no). Sonda espera-vigilante: CI mata solo al padre y el
+      # hijo debe morir por el kill-on-close, sin quedar huerfano.
+      - name: Sonda job suspendido y sin huerfanos (Windows) y asserts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $datos = Join-Path $env:RUNNER_TEMP 'glass-job-suspendido'
+          if (Test-Path $datos) { Remove-Item -Recurse -Force $datos }
+          New-Item -ItemType Directory -Force -Path $datos | Out-Null
+          $env:GLASS_LAUNCHER_HOME = $datos
+          $env:GLASS_CRASH_TEST = 'job-suspendido'
+          $proc = Start-Process -FilePath 'target/release/glass_app.exe' -Wait -PassThru -NoNewWindow
+          Write-Host "Codigo de salida de la sonda job-suspendido: $($proc.ExitCode)"
+          $sesion = Get-Content (Join-Path $datos 'glass.log') -Raw
+          Write-Host '--- glass.log job-suspendido ---'
+          Write-Host $sesion
+          if ($sesion -notmatch 'SONDA job-suspendido: en_job=1 kill_on_close=1 pid=[0-9]+') {
+            throw 'El hijo no estaba en el job kill-on-close en su primer codigo.'
+          }
+          if ($proc.ExitCode -ne 0) {
+            throw "La sonda job-suspendido salio $($proc.ExitCode) (esperado 0; 42 = fuera del job)."
+          }
+          Write-Host 'Sonda job-suspendido OK: hijo en el job antes de correr.'
+          $datos = Join-Path $env:RUNNER_TEMP 'glass-espera-vigilante'
+          if (Test-Path $datos) { Remove-Item -Recurse -Force $datos }
+          New-Item -ItemType Directory -Force -Path $datos | Out-Null
+          $env:GLASS_LAUNCHER_HOME = $datos
+          $env:GLASS_CRASH_TEST = 'espera-vigilante'
+          $padre = Start-Process -FilePath 'target/release/glass_app.exe' -PassThru -NoNewWindow
+          $logSesion = Join-Path $datos 'glass.log'
+          $pidHijo = $null
+          foreach ($intento in 1..100) {
+            if (Test-Path $logSesion) {
+              $texto = Get-Content $logSesion -Raw -ErrorAction SilentlyContinue
+              if ($texto -match 'SONDA espera-vigilante: pid=([0-9]+)') {
+                $pidHijo = [int]$Matches[1]
+                break
+              }
+            }
+            Start-Sleep -Milliseconds 200
+          }
+          if (-not $pidHijo) {
+            Stop-Process -Id $padre.Id -Force -ErrorAction SilentlyContinue
+            throw 'La sonda espera-vigilante no anuncio su pid en glass.log.'
+          }
+          Write-Host "Padre vigilante pid=$($padre.Id), hijo pid=$pidHijo"
+          if ($pidHijo -eq $padre.Id) {
+            Stop-Process -Id $padre.Id -Force -ErrorAction SilentlyContinue
+            throw 'El pid anunciado es el del padre: no hubo hijo vigilado.'
+          }
+          if (-not (Get-Process -Id $pidHijo -ErrorAction SilentlyContinue)) {
+            throw 'El hijo ya no vivia antes de matar al padre: sonda invalida.'
+          }
+          # Matar SOLO al padre: el kill-on-close del job debe matar
+          # al hijo. Si queda vivo, es el huerfano de la ventana .141.
+          Stop-Process -Id $padre.Id -Force
+          $murio = $false
+          foreach ($intento in 1..50) {
+            if (-not (Get-Process -Id $pidHijo -ErrorAction SilentlyContinue)) {
+              $murio = $true
+              break
+            }
+            Start-Sleep -Milliseconds 200
+          }
+          if (-not $murio) {
+            Stop-Process -Id $pidHijo -Force -ErrorAction SilentlyContinue
+            throw "El hijo pid=$pidHijo quedo huerfano tras matar al padre."
+          }
+          Write-Host 'Sonda espera-vigilante OK: matar al padre mato al hijo, sin huerfanos.'

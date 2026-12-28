@@ -16,11 +16,15 @@
 //! (kill al grupo, apagón) no hay informe; el informe del vigilante es
 //! cabecera sin backtrace ni minidump (el proceso ya no existe cuando
 //! el padre escribe; Unity recibe el aviso con el proceso suspendido y
-//! sí puede volcar). En Windows el job se asigna tras el spawn: si
-//! matan al padre en esa ventana mínima o la asignación falla
-//! (declarado por stderr), el hijo puede quedar huérfano; cerrarlo
-//! pide crear el proceso suspendido. `GLASS_SIN_VIGILANTE=1` lo
-//! desactiva (depuración).
+//! sí puede volcar). En Windows el hijo nace suspendido
+//! (`CREATE_SUSPENDED`, lote .142): el job kill-on-close se crea
+//! antes del spawn, se asigna con el hijo aún sin ejecutar una sola
+//! instrucción suya y solo entonces se reanuda su hilo principal.
+//! No queda ventana spawn→job: si matan al padre en cualquier punto
+//! tras el spawn, el handle del job se cierra y Windows mata al
+//! hijo, corra o siga suspendido. Si crear/asignar el job falla se
+//! declara por stderr y el hijo puede quedar huérfano, como antes.
+//! `GLASS_SIN_VIGILANTE=1` lo desactiva (depuración).
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -167,7 +171,20 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
     // que termina el PID que lanzó), el hijo no debe seguir vivo sin
     // vigilante ni reteniendo los stdio del host. Unix: el hijo pide
     // SIGKILL cuando muera su padre (PR_SET_PDEATHSIG, con guarda de
-    // carrera por ppid). Windows: job object kill-on-close abajo.
+    // carrera por ppid). Windows (.142): el job kill-on-close se crea
+    // ANTES del spawn y el hijo nace suspendido; se asigna al job y
+    // solo entonces se reanuda. Ningún código del hijo corre antes
+    // de estar en el job: no hay ventana en la que matar al padre
+    // deje un huérfano vivo.
+    #[cfg(windows)]
+    let job = crear_job_kill_on_close();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_SUSPENDED: el hilo principal nace suspendido y no
+        // ejecuta nada hasta ResumeThread, tras asignar el job.
+        comando.creation_flags(0x0000_0004);
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
@@ -192,7 +209,39 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
     };
     let pid_hijo = hijo.id();
     #[cfg(windows)]
-    let _job = asignar_job_kill_on_close(&hijo);
+    {
+        // El hijo sigue suspendido: asignar el job primero y reanudar
+        // después. El handle del job vive en `_job` hasta que el
+        // padre muere con el código del hijo; al cerrarse (muerte del
+        // padre incluida) Windows mata al hijo.
+        let _job = job;
+        if let Some(job) = _job {
+            if !asignar_job(job, &hijo) {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Vigilante de crash: job kill-on-close no asignado; si matan al padre el hijo puede quedar huerfano."
+                );
+            }
+        }
+        if !reanudar_hijo(&hijo) {
+            // Sin reanudar, el hijo quedaría suspendido para siempre y
+            // el wait colgaría el arranque: se mata el hijo (nunca
+            // ejecutó código) y se corre en proceso, declarado.
+            let _ = writeln!(
+                std::io::stderr(),
+                "Vigilante de crash: no se pudo reanudar el hijo suspendido; se corre en proceso."
+            );
+            let _ = hijo.kill();
+            let _ = hijo.wait();
+            if let Some(job) = _job {
+                cerrar_handle(job);
+            }
+            return false;
+        }
+        // El handle del job no se cierra a mano: vive lo que vive el
+        // padre y el sistema lo cierra al morir este, que es justo
+        // lo que dispara el kill-on-close sobre el hijo.
+    }
     let estado = match hijo.wait() {
         Ok(e) => e,
         Err(e) => {
@@ -227,17 +276,15 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
     std::process::exit(estado.code().unwrap_or(1));
 }
 
-/// Job object con kill-on-close: si el padre muere (TerminateProcess
-/// incluido), el handle del job se cierra y Windows mata al hijo.
-/// Devuelve el handle para mantenerlo vivo mientras espera; `None`
-/// si algo falla (se sigue vigilando, declarado por stderr).
+/// Job object con kill-on-close, creado ANTES del spawn (.142): si
+/// el padre muere (TerminateProcess incluido), el handle del job se
+/// cierra y Windows mata al hijo. `None` si algo falla (se sigue
+/// vigilando sin job, declarado por stderr al asignar).
 #[cfg(windows)]
-fn asignar_job_kill_on_close(hijo: &std::process::Child) -> Option<isize> {
-    use std::os::windows::io::AsRawHandle;
+fn crear_job_kill_on_close() -> Option<isize> {
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -252,14 +299,111 @@ fn asignar_job_kill_on_close(hijo: &std::process::Child) -> Option<isize> {
             &info as *const _ as *const core::ffi::c_void,
             std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         );
-        if ok == 0 || AssignProcessToJobObject(job, hijo.as_raw_handle() as _) == 0 {
-            let _ = writeln!(
-                std::io::stderr(),
-                "Vigilante de crash: job kill-on-close no asignado; si matan al padre el hijo puede quedar huerfano."
-            );
+        if ok == 0 {
+            cerrar_handle(job as isize);
             return None;
         }
         Some(job as isize)
+    }
+}
+
+/// Asigna el hijo (aún suspendido, sin ejecutar código) al job.
+#[cfg(windows)]
+fn asignar_job(job: isize, hijo: &std::process::Child) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+    unsafe { AssignProcessToJobObject(job as _, hijo.as_raw_handle() as _) != 0 }
+}
+
+#[cfg(windows)]
+fn cerrar_handle(handle: isize) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    unsafe {
+        let _ = CloseHandle(handle as _);
+    }
+}
+
+/// Reanuda el hijo creado con `CREATE_SUSPENDED`. `std::process`
+/// no expone el handle del hilo principal, así que se localiza por
+/// Toolhelp: el hijo suspendido tiene exactamente ese hilo (ningún
+/// código suyo ha corrido para crear otros). Se reanudan todos los
+/// hilos del hijo que aparezcan; `false` si no se reanudó ninguno o
+/// alguna reanudación falló, para no dejarlo suspendido colgando
+/// el wait del padre.
+#[cfg(windows)]
+fn reanudar_hijo(hijo: &std::process::Child) -> bool {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+    let pid = hijo.id();
+    unsafe {
+        let foto = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if foto == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entrada: THREADENTRY32 = std::mem::zeroed();
+        entrada.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut reanudados = 0u32;
+        let mut ok = true;
+        let mut hay = Thread32First(foto, &mut entrada) != 0;
+        while hay {
+            if entrada.th32OwnerProcessID == pid {
+                let hilo = OpenThread(THREAD_SUSPEND_RESUME, 0, entrada.th32ThreadID);
+                if hilo.is_null() {
+                    ok = false;
+                } else {
+                    // ResumeThread devuelve el conteo de suspensión
+                    // anterior (1 en el hilo principal recién creado)
+                    // o u32::MAX si falla.
+                    if ResumeThread(hilo) == u32::MAX {
+                        ok = false;
+                    } else {
+                        reanudados += 1;
+                    }
+                    cerrar_handle(hilo as isize);
+                }
+            }
+            entrada.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+            hay = Thread32Next(foto, &mut entrada) != 0;
+        }
+        cerrar_handle(foto as isize);
+        ok && reanudados > 0
+    }
+}
+
+/// Estado de job del proceso actual, para la sonda CI
+/// `job-suspendido`: (está en un job, ese job es kill-on-close).
+/// El hijo vigilado debe ver ambas en su primer código: nació
+/// suspendido y entró al job antes de reanudarse (.142).
+#[cfg(windows)]
+pub fn estado_job_actual() -> (bool, bool) {
+    use windows_sys::Win32::System::JobObjects::{
+        IsProcessInJob, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let mut en_job: i32 = 0;
+        if IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut en_job) == 0 {
+            return (false, false);
+        }
+        if en_job == 0 {
+            return (false, false);
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        // Handle nulo: el job asociado al proceso que llama.
+        let ok = QueryInformationJobObject(
+            std::ptr::null_mut(),
+            JobObjectExtendedLimitInformation,
+            &mut info as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        );
+        let kill = ok != 0
+            && info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE != 0;
+        (true, kill)
     }
 }
 

@@ -22288,6 +22288,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Sonda job-suspendido (vigilante .142, solo Windows): el hijo
+    // vigilado nace suspendido y entra al job kill-on-close antes
+    // de reanudarse, así que en su primer código ya debe estar en
+    // ese job. Si el spawn corriera antes de asignar el job (la
+    // ventana de la .141), esta comprobación al arrancar podría
+    // ver en_job=0. Exit 0 solo si en_job y kill_on_close; 42 si
+    // no, para que CI lo cace sin ambigüedad.
+    #[cfg(all(debug_assertions, windows))]
+    if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("job-suspendido") {
+        let (en_job, kill_on_close) = vigilante::estado_job_actual();
+        log::info!(
+            "SONDA job-suspendido: en_job={} kill_on_close={} pid={}",
+            en_job as u8,
+            kill_on_close as u8,
+            std::process::id()
+        );
+        std::process::exit(if en_job && kill_on_close { 0 } else { 42 });
+    }
+
+    // Sonda espera-vigilante (vigilante .142, solo Windows): el
+    // hijo anuncia su pid y duerme; CI mata solo al padre vigilante
+    // y exige que este hijo muera por el kill-on-close del job, sin
+    // quedar huérfano. Si nadie lo mata, sale limpio a los 120 s.
+    #[cfg(all(debug_assertions, windows))]
+    if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("espera-vigilante") {
+        log::info!(
+            "SONDA espera-vigilante: pid={} durmiendo",
+            std::process::id()
+        );
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        std::process::exit(0);
+    }
+
     // Sonda muerte limpia (vigilante .141): exit 0 nada más
     // arrancar; el vigilante NO debe escribir nada en
     // glass_crash.log. Discriminante contra un vigilante que
