@@ -122,7 +122,11 @@ namespace GlassEngine.Core.Scripts
 
         public sealed class ContadorHud : ContadorBase
         {
-            [SerializeField]
+            // Sufijo explícito: [SerializeField] a secas es ambiguo
+            // entre UnityEngine.SerializeField (using) y el atributo
+            // foráneo anidado de arriba (CS1614); el foráneo es el
+            // que esta sonda quiere medir.
+            [SerializeFieldAttribute]
             private GameObject? m_Foraneo;
 
             public GameObject? Foraneo => m_Foraneo;
