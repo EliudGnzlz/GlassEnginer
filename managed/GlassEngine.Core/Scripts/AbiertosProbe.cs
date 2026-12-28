@@ -164,6 +164,10 @@ namespace GlassEngine.Core.Scripts
             public int HudContents;
             public int HudForaneo;
             public int AwakeVioContents;
+            public int SoParametrosVistos;
+            public int SoOnEnableHijo;
+            public int SoOnEnableContenedor;
+            public int SoSegundaMismaInstancia;
         }
 
         private const string Ns = "GlassEngine.Core.Scripts";
@@ -286,7 +290,72 @@ namespace GlassEngine.Core.Scripts
             UnityEngine.Object.Destroy(contenido);
             UnityEngine.Object.Destroy(goContador);
 
+            // .146 blink primer Play: contenedor SO con sub-objeto
+            // cuyo OnEnable lee la lista SerializeReference de
+            // parámetros del contenedor. El campo del hijo va ANTES
+            // que el de parámetros en el JSON: antes del arreglo el
+            // OnEnable del hijo corría con el contenedor a medio
+            // aplicar y veía 0 parámetros (grafo incompleto en frío);
+            // con OnEnable diferido a fin de resolución ve 2.
+            string soJson = "{\"objects\":["
+                + "{\"fileID\":100,\"class\":\"GlassEngine.Core.Scripts.SondaSoContenedor\","
+                + "\"name\":\"SondaSo\",\"fields\":{"
+                + "\"m_Hijo\":{\"$ref\":{\"fileID\":200}},"
+                + "\"m_Parametros\":["
+                + Sobre(31, "AbiertosProbe/ParametroVector",
+                    "{\"m_Nombre\":\"blinkTarget\",\"m_Valor\":{\"x\":1,\"y\":2,\"z\":3}}")
+                + ","
+                + Sobre(32, "AbiertosProbe/ParametroTrigger",
+                    "{\"m_Nombre\":\"blink\"}")
+                + "]}},"
+                + "{\"fileID\":200,\"class\":\"GlassEngine.Core.Scripts.SondaSoHijo\","
+                + "\"name\":\"SondaSoHijo\",\"fields\":{"
+                + "\"m_Contenedor\":{\"$ref\":{\"fileID\":100}}}}"
+                + "]}";
+            using (JsonDocument doc = JsonDocument.Parse(soJson))
+            {
+                var contenedor = ScriptableObject.ResolverDesdeJson(
+                    "sonda146", 100, doc.RootElement, null, Warn)
+                    as SondaSoContenedor;
+                var otra = ScriptableObject.ResolverDesdeJson(
+                    "sonda146", 100, doc.RootElement, null, Warn);
+                r.SoParametrosVistos = contenedor?.m_Hijo?.ParametrosVistos ?? -1;
+                r.SoOnEnableHijo = contenedor?.m_Hijo?.OnEnableVeces ?? -1;
+                r.SoOnEnableContenedor = contenedor?.OnEnableVeces ?? -1;
+                r.SoSegundaMismaInstancia =
+                    ReferenceEquals(contenedor, otra) ? 1 : 0;
+            }
+
             return r;
+        }
+    }
+
+    /// <summary>Contenedor SO sintético .146 (ver AbiertosProbe).</summary>
+    public sealed class SondaSoContenedor : ScriptableObject
+    {
+        public SondaSoHijo? m_Hijo;
+
+        [SerializeReference]
+        public List<AbiertosProbe.ParametroGrafo> m_Parametros = new();
+
+        public int OnEnableVeces;
+
+        public override void OnEnable() => OnEnableVeces++;
+    }
+
+    /// <summary>Sub-objeto SO sintético .146: su OnEnable lee los
+    /// parámetros del contenedor, como un nodo del grafo.</summary>
+    public sealed class SondaSoHijo : ScriptableObject
+    {
+        public SondaSoContenedor? m_Contenedor;
+        public int ParametrosVistos = -1;
+        public int OnEnableVeces;
+
+
+        public override void OnEnable()
+        {
+            OnEnableVeces++;
+            ParametrosVistos = m_Contenedor?.m_Parametros.Count ?? -1;
         }
     }
 }

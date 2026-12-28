@@ -197,6 +197,24 @@ fn asertar(v: &serde_json::Value) {
     assert_eq!(conteo(v, "hud_contents"), 1, "m_Contents heredado: {v}");
     assert_eq!(conteo(v, "hud_foraneo"), 1, "SerializeField foraneo: {v}");
     assert_eq!(conteo(v, "awake_vio_contents"), 1, "Awake tras campos: {v}");
+    // .146 blink primer Play: OnEnable del sub-objeto SO tras
+    // deserializar todo el asset (antes veía 0 parámetros).
+    assert_eq!(
+        conteo(v, "so_parametros_vistos"),
+        2,
+        "OnEnable hijo ve parámetros del contenedor: {v}"
+    );
+    assert_eq!(conteo(v, "so_onenable_hijo"), 1, "OnEnable hijo una vez: {v}");
+    assert_eq!(
+        conteo(v, "so_onenable_contenedor"),
+        1,
+        "OnEnable contenedor una vez: {v}"
+    );
+    assert_eq!(
+        conteo(v, "so_segunda_misma_instancia"),
+        1,
+        "segunda resolución misma instancia: {v}"
+    );
 }
 
 #[test]
