@@ -9403,6 +9403,10 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["hud_contents"] = r.HudContents,
                     ["hud_foraneo"] = r.HudForaneo,
                     ["awake_vio_contents"] = r.AwakeVioContents,
+                    ["so_parametros_vistos"] = r.SoParametrosVistos,
+                    ["so_onenable_hijo"] = r.SoOnEnableHijo,
+                    ["so_onenable_contenedor"] = r.SoOnEnableContenedor,
+                    ["so_segunda_misma_instancia"] = r.SoSegundaMismaInstancia,
                 });
             return EscribirUtf8EnBufer(json, bufer, capacidad);
         }

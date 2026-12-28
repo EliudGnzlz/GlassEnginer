@@ -35,6 +35,56 @@ namespace UnityEngine
         private static readonly Dictionary<(string Guid, long FileId), ScriptableObject> s_compartidos = new();
         private static readonly object s_bloqueoCompartidos = new();
 
+        // .146 (blink primer Play): OnEnable diferido hasta que la
+        // resolución raíz completa. Antes cada sub-objeto llamaba
+        // OnEnable al terminar SU Apply, con el contenedor padre a
+        // medio aplicar (en caché por ciclos, pero sin todos sus
+        // campos: p. ej. la lista SerializeReference de parámetros
+        // del grafo si el campo del nodo iba antes en el JSON). Un
+        // OnEnable que lee el contenedor veía el grafo incompleto
+        // solo en la primera resolución en frío; la caché caliente
+        // explicaba el 0 en Plays posteriores. Unity deserializa
+        // todo el asset y luego llama OnEnable: aquí se encola en
+        // orden de fin de Apply (hojas → contenedor) y se vuelca al
+        // cerrar la raíz. Un OnEnable que resuelve otro SO encola
+        // el suyo al final de la misma cola, sin volcado anidado.
+        private static int s_profundidadResolucion;
+        private static bool s_volcandoOnEnable;
+        private static readonly Queue<(string Guid, long FileId, ScriptableObject Instancia)> s_onEnablePendientes = new();
+
+        private static void VolcarOnEnablePendientes()
+        {
+            if (s_volcandoOnEnable)
+                return;
+            s_volcandoOnEnable = true;
+            try
+            {
+                while (s_onEnablePendientes.Count > 0)
+                {
+                    var (guid, fileId, instancia) = s_onEnablePendientes.Dequeue();
+                    try
+                    {
+                        instancia.OnEnable();
+                    }
+                    catch
+                    {
+                        // Como antes: un fallo no deja la instancia
+                        // en caché ni la cola a medias.
+                        var clave = (guid, fileId);
+                        if (s_compartidos.TryGetValue(clave, out ScriptableObject? cacheada)
+                            && ReferenceEquals(cacheada, instancia))
+                            s_compartidos.Remove(clave);
+                        s_onEnablePendientes.Clear();
+                        throw;
+                    }
+                }
+            }
+            finally
+            {
+                s_volcandoOnEnable = false;
+            }
+        }
+
         /// <summary>
         /// Resuelve una referencia `{fileID, guid}` de un `.so.json` al
         /// activo compartido (paquete 2). Null si la referencia es nula,
@@ -147,6 +197,24 @@ namespace UnityEngine
                 var clave = (guid, fileId);
                 if (s_compartidos.TryGetValue(clave, out ScriptableObject? compartido))
                     return compartido;
+                bool esRaiz = s_profundidadResolucion == 0 && !s_volcandoOnEnable;
+                s_profundidadResolucion++;
+                try
+                {
+                return ResolverDesdeJsonInterno(guid, fileId, raiz, resolverReferencias, warnOnce, esRaiz);
+                }
+                finally
+                {
+                    s_profundidadResolucion--;
+                }
+            }
+        }
+
+        private static ScriptableObject? ResolverDesdeJsonInterno(string guid, long fileId, JsonElement raiz,
+            Func<JsonElement, Type, object?>? resolverReferencias, Action<string, string> warnOnce, bool esRaiz)
+        {
+            {
+                var clave = (guid, fileId);
 
                 JsonElement? objeto = null;
                 if (raiz.TryGetProperty("objects", out JsonElement objetos) && objetos.ValueKind == JsonValueKind.Array)
@@ -189,10 +257,16 @@ namespace UnityEngine
                         instancia.name = nombre.GetString()!;
                     if (objeto.Value.TryGetProperty("fields", out JsonElement campos) && campos.ValueKind == JsonValueKind.Object)
                         GlassEngine.Core.Hosting.SerializedFields.Apply(instancia, campos, warnOnce, resolverReferencias);
-                    instancia.OnEnable();
+                    // OnEnable diferido (ver s_onEnablePendientes):
+                    // solo la raíz vuelca, con todo el asset aplicado.
+                    s_onEnablePendientes.Enqueue((guid, fileId, instancia));
+                    if (esRaiz)
+                        VolcarOnEnablePendientes();
                 }
                 catch (Exception)
                 {
+                    if (esRaiz)
+                        s_onEnablePendientes.Clear();
                     // No se cachea un fracaso (regla de Load): la
                     // instancia a medio construir no debe quedar viva.
                     if (s_compartidos.TryGetValue(clave, out ScriptableObject? cacheada)
@@ -213,6 +287,7 @@ namespace UnityEngine
             lock (s_bloqueoCompartidos)
             {
                 s_compartidos.Clear();
+                s_onEnablePendientes.Clear();
             }
         }
 
