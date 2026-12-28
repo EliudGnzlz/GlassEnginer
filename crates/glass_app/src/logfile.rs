@@ -371,7 +371,7 @@ unsafe fn escribir_marcos_direcciones(fd_crash: i32, contexto: *mut libc::c_void
             escribir(rip);
         }
         for _ in 0..32 {
-            if rbp == 0 || rbp % 8 != 0 {
+            if rbp == 0 || !rbp.is_multiple_of(8) {
                 break;
             }
             let siguiente = *(rbp as *const usize);
