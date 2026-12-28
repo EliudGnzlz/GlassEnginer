@@ -252,6 +252,9 @@ pub fn iniciar() -> PathBuf {
 }
 
 /// Nombre corto de una señal fatal, para el informe de crash.
+/// Solo Unix/test: en Windows era dead_code con -D warnings (el
+/// job Windows de CI lo cazó; antes no había build Windows en CI).
+#[cfg(any(unix, test))]
 pub fn nombre_senal(senal: i32) -> &'static str {
     match senal {
         4 => "SIGILL",
