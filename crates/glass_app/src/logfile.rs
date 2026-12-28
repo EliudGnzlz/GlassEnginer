@@ -589,6 +589,103 @@ static RUTA_DMP_W: OnceLock<Vec<u16>> = OnceLock::new();
 #[cfg(windows)]
 static FILTRO_ANTERIOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Anexa bytes a `glass_crash.log` con Win32 directo, sin asignar.
+/// La usan el filtro UEF y el VEH de stack overflow.
+#[cfg(windows)]
+unsafe fn anexar_crash_windows(bytes: &[u8]) {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, WriteFile, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_ALWAYS,
+    };
+    unsafe {
+        if let Some(ruta) = RUTA_CRASH_W.get() {
+            let archivo = CreateFileW(
+                ruta.as_ptr(),
+                FILE_APPEND_DATA,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            );
+            if archivo != INVALID_HANDLE_VALUE {
+                let mut escritos = 0u32;
+                WriteFile(
+                    archivo,
+                    bytes.as_ptr(),
+                    bytes.len() as u32,
+                    &mut escritos,
+                    std::ptr::null_mut(),
+                );
+                CloseHandle(archivo);
+            }
+        }
+    }
+}
+
+/// Compone y escribe la cabecera del informe Windows en
+/// `glass_crash.log`, sin asignar (buffer fijo).
+#[cfg(windows)]
+unsafe fn escribir_cabecera_windows(codigo: u32, direccion: usize, acceso: usize) {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+    let pid = unsafe { GetCurrentProcessId() };
+    let tid = unsafe { GetCurrentThreadId() };
+    let mut buf = [0u8; 320];
+    let mut n = 0usize;
+    let mut empujar = |texto: &[u8]| {
+        let cabe = texto.len().min(buf.len() - n);
+        buf[n..n + cabe].copy_from_slice(&texto[..cabe]);
+        n += cabe;
+    };
+    empujar(b"CRASH NATIVO: ");
+    empujar(nombre_excepcion_windows(codigo).as_bytes());
+    empujar(b" (0x");
+    empujar(hexadecimal(codigo as usize).as_bytes());
+    empujar(b") direccion=0x");
+    empujar(hexadecimal(direccion).as_bytes());
+    empujar(b" acceso=0x");
+    empujar(hexadecimal(acceso).as_bytes());
+    empujar(b" pid=");
+    empujar(entero_decimal(pid as i64).as_bytes());
+    empujar(b" tid=");
+    empujar(entero_decimal(tid as i64).as_bytes());
+    empujar(b"\nMinidump: glass_crash.dmp\n");
+    unsafe { anexar_crash_windows(&buf[..n]) };
+}
+
+/// VEH (vectored exception handler) solo para STACK_OVERFLOW.
+///
+/// Medido en CI (.139): el runtime de Rust instala su propio VEH
+/// que detecta el overflow, imprime «has overflowed its stack» y
+/// termina el proceso con 0xC00000FD antes de que el filtro UEF
+/// corra: sin este VEH no quedaba glass_crash.log. Registrado el
+/// primero, escribe la cabecera (con la reserva de pila del hilo
+/// principal) y devuelve CONTINUE_SEARCH: no traga ni altera la
+/// muerte, el resto de la cadena hace lo suyo. Solo actúa en
+/// 0xC00000FD, irrecuperable en proceso; las excepciones CLR y
+/// los ACCESS_VIOLATION de null-check de CoreCLR pasan de largo
+/// sin tocar nada, como debe ser.
+#[cfg(windows)]
+unsafe extern "system" fn veh_stack_overflow(
+    info: *mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
+) -> i32 {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_CONTINUE_SEARCH;
+    unsafe {
+        if !info.is_null() && !(*info).ExceptionRecord.is_null() {
+            let registro = &*(*info).ExceptionRecord;
+            if registro.ExceptionCode as u32 == 0xC000_00FD
+                && !EN_CRASH.swap(true, Ordering::SeqCst)
+            {
+                escribir_cabecera_windows(0xC000_00FD, registro.ExceptionAddress as usize, 0);
+                anexar_crash_windows(b"Minidump omitido: STACK_OVERFLOW, pila agotada.\n\n");
+            }
+        }
+        EXCEPTION_CONTINUE_SEARCH
+    }
+}
+
 /// Filtro de excepciones no capturadas (paridad Windows del
 /// manejador de señales Unix). Se instala al arrancar, ANTES de
 /// CoreCLR: el runtime instala después su propio filtro y encadena
@@ -608,8 +705,7 @@ unsafe extern "system" fn filtro_crash_windows(
     use std::sync::atomic::Ordering;
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, WriteFile, CREATE_ALWAYS, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_ALWAYS,
+        CreateFileW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
     };
     use windows_sys::Win32::System::Diagnostics::Debug::{
         MiniDumpWithDataSegs, MiniDumpWithHandleData, MiniDumpWithThreadInfo, MiniDumpWriteDump,
@@ -645,50 +741,8 @@ unsafe extern "system" fn filtro_crash_windows(
         let pid = GetCurrentProcessId();
         let tid = GetCurrentThreadId();
 
-        let mut buf = [0u8; 320];
-        let mut n = 0usize;
-        let mut empujar = |texto: &[u8]| {
-            let cabe = texto.len().min(buf.len() - n);
-            buf[n..n + cabe].copy_from_slice(&texto[..cabe]);
-            n += cabe;
-        };
-        empujar(b"CRASH NATIVO: ");
-        empujar(nombre_excepcion_windows(codigo).as_bytes());
-        empujar(b" (0x");
-        empujar(hexadecimal(codigo as usize).as_bytes());
-        empujar(b") direccion=0x");
-        empujar(hexadecimal(direccion).as_bytes());
-        empujar(b" acceso=0x");
-        empujar(hexadecimal(acceso).as_bytes());
-        empujar(b" pid=");
-        empujar(entero_decimal(pid as i64).as_bytes());
-        empujar(b" tid=");
-        empujar(entero_decimal(tid as i64).as_bytes());
-        empujar(b"\nMinidump: glass_crash.dmp\n");
-
         // Cabecera primero, ya en disco, antes del volcado.
-        if let Some(ruta) = RUTA_CRASH_W.get() {
-            let archivo = CreateFileW(
-                ruta.as_ptr(),
-                FILE_APPEND_DATA,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                std::ptr::null(),
-                OPEN_ALWAYS,
-                FILE_ATTRIBUTE_NORMAL,
-                std::ptr::null_mut(),
-            );
-            if archivo != INVALID_HANDLE_VALUE {
-                let mut escritos = 0u32;
-                WriteFile(
-                    archivo,
-                    buf.as_ptr(),
-                    n as u32,
-                    &mut escritos,
-                    std::ptr::null_mut(),
-                );
-                CloseHandle(archivo);
-            }
-        }
+        escribir_cabecera_windows(codigo, direccion, acceso);
 
         // Minidump junto al log: datos, handles e hilos, sin memoria
         // completa (el volcado entero puede pesar GB y tardar).
@@ -735,35 +789,14 @@ unsafe extern "system" fn filtro_crash_windows(
         }
         // Resultado del volcado, también en el log: si dbghelp falló,
         // el informe lo dice en vez de prometer un .dmp que no está.
-        if let Some(ruta) = RUTA_CRASH_W.get() {
-            let archivo = CreateFileW(
-                ruta.as_ptr(),
-                FILE_APPEND_DATA,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                std::ptr::null(),
-                OPEN_ALWAYS,
-                FILE_ATTRIBUTE_NORMAL,
-                std::ptr::null_mut(),
-            );
-            if archivo != INVALID_HANDLE_VALUE {
-                let linea: &[u8] = if es_overflow {
-                    b"Minidump omitido: STACK_OVERFLOW, pila agotada.\n\n"
-                } else if volcado_ok {
-                    b"Minidump escrito.\n\n"
-                } else {
-                    b"Minidump FALLO al escribirse.\n\n"
-                };
-                let mut escritos = 0u32;
-                WriteFile(
-                    archivo,
-                    linea.as_ptr(),
-                    linea.len() as u32,
-                    &mut escritos,
-                    std::ptr::null_mut(),
-                );
-                CloseHandle(archivo);
-            }
-        }
+        let linea: &[u8] = if es_overflow {
+            b"Minidump omitido: STACK_OVERFLOW, pila agotada.\n\n"
+        } else if volcado_ok {
+            b"Minidump escrito.\n\n"
+        } else {
+            b"Minidump FALLO al escribirse.\n\n"
+        };
+        anexar_crash_windows(linea);
 
         // Encadenar el filtro anterior: si devuelve CONTINUE_SEARCH
         // o EXECUTE_HANDLER se propaga tal cual (muerte por defecto
@@ -809,6 +842,13 @@ fn instalar_manejador_crash(ruta_crash: &Path) {
         let mut garantia: u32 = 64 * 1024;
         windows_sys::Win32::System::Threading::SetThreadStackGuarantee(&mut garantia);
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        // VEH de stack overflow el primero de la cadena (ver
+        // veh_stack_overflow): el de std termina el proceso antes
+        // de que el filtro UEF pueda escribir el informe.
+        windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(
+            1,
+            Some(veh_stack_overflow),
+        );
         let anterior = SetUnhandledExceptionFilter(Some(filtro_crash_windows));
         if let Some(filtro) = anterior {
             FILTRO_ANTERIOR.store(filtro as usize, std::sync::atomic::Ordering::SeqCst);
@@ -900,7 +940,6 @@ mod tests {
         // baja, el host la sustituiría y el manejador de crash
         // perdería la pila donde escribir en stack overflow.
         assert_eq!(TAM_ALTSTACK_CRASH, 1024 * 1024);
-        assert!(TAM_ALTSTACK_CRASH >= 64 * 1024);
     }
 
     #[cfg(any(unix, windows))]
