@@ -81,6 +81,12 @@ public delegate int MaterialLastErrorDelegate(IntPtr buffer, UIntPtr capacity);
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int MaterialGetByNameDelegate(IntPtr nameUtf8, UIntPtr nameLen);
 
+/// <summary>Color MaterialPropertyBlock por indice (-1 = todo el
+/// renderer); has=0 limpia. Anadido al final de la tabla (.147).</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate int MaterialSetPropertyColorDelegate(
+    ulong entityId, int range, int has, float r, float g, float b, float a);
+
 /// <summary>Colores por vértice (Mesh.colors32): count colores RGBA f32.</summary>
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate int MeshSetVertexColorsDelegate(ulong entityId, int shared, IntPtr rgba, UIntPtr count);

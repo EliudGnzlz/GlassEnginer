@@ -1260,6 +1260,18 @@ pub trait MaterialBridge: Send + Sync + 'static {
     fn material_by_name_handle(&self, _nombre: &str) -> Option<u32> {
         None
     }
+
+    /// Color de MaterialPropertyBlock por (entidad, indice de material);
+    /// `range = -1` es el bloque de todo el renderer, como el overload
+    /// sin indice de Unity. `color = None` limpia ese bloque.
+    fn material_set_property_color(
+        &self,
+        _entity_id: u64,
+        _range: i32,
+        _color: Option<[f32; 4]>,
+    ) -> Result<(), String> {
+        Err("puente de materiales no conectado".to_string())
+    }
 }
 
 /// Puente de materiales inerte: usa todos los valores por defecto.
@@ -1301,6 +1313,18 @@ pub(crate) fn material_shared_handle(entity_id: u64, range: u32) -> Option<u32> 
         cell.material_shared_handle(entity_id, range)
     } else {
         None
+    }
+}
+
+pub(crate) fn material_set_property_color(
+    entity_id: u64,
+    range: i32,
+    color: Option<[f32; 4]>,
+) -> Result<(), String> {
+    if let Ok(cell) = get_material_bridge_cell().read() {
+        cell.material_set_property_color(entity_id, range, color)
+    } else {
+        Err("puente de materiales no conectado".to_string())
     }
 }
 

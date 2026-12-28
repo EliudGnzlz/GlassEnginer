@@ -2761,6 +2761,7 @@ private static InputAxisCountDelegate? _inputAxisCount;
     private static MaterialRangeCountDelegate? _materialRangeCount;
     private static MaterialLastErrorDelegate? _materialLastError;
     private static MaterialGetByNameDelegate? _materialGetByName;
+    private static MaterialSetPropertyColorDelegate? _materialSetPropertyColor;
 
     /// <summary>True cuando Rust conecto el puente de materiales.</summary>
     public static bool MaterialBridgeAvailable => _materialGetShared is not null;
@@ -2798,6 +2799,8 @@ private static InputAxisCountDelegate? _inputAxisCount;
             _materialLastError = Marshal.GetDelegateForFunctionPointer<MaterialLastErrorDelegate>(cb.MaterialLastError);
         if (cb.MaterialGetByName != IntPtr.Zero)
             _materialGetByName = Marshal.GetDelegateForFunctionPointer<MaterialGetByNameDelegate>(cb.MaterialGetByName);
+        if (cb.MaterialSetPropertyColor != IntPtr.Zero)
+            _materialSetPropertyColor = Marshal.GetDelegateForFunctionPointer<MaterialSetPropertyColorDelegate>(cb.MaterialSetPropertyColor);
 
         Log(2, "GlassEngine.Core MaterialBridge inicializado exitosamente desde Rust.");
     }
@@ -2932,6 +2935,14 @@ private static InputAxisCountDelegate? _inputAxisCount;
     public static int MeshVertexCount(ulong entityId)
         => _meshVertexCount is null ? 0 : Math.Max(0, _meshVertexCount(entityId));
 
+    /// <summary>Color de MaterialPropertyBlock al motor; has=false limpia.</summary>
+    public static int MaterialSetPropertyColor(
+        ulong entityId, int range, bool has, float r, float g, float b, float a)
+    {
+        if (_materialSetPropertyColor is null) return -4;
+        return _materialSetPropertyColor(entityId, range, has ? 1 : 0, r, g, b, a);
+    }
+
     /// <summary>Handle del material compartido por nombre de activo, o 0.</summary>
     public static uint MaterialGetByName(string nombre)
     {
@@ -2972,6 +2983,8 @@ public struct MaterialBridgeCallbacks
     public IntPtr MaterialRangeCount;
     public IntPtr MaterialLastError;
     public IntPtr MaterialGetByName;
+    // Anadido AL FINAL (.147 MaterialPropertyBlock): mismo orden en Rust.
+    public IntPtr MaterialSetPropertyColor;
 }
 
 [StructLayout(LayoutKind.Sequential)]

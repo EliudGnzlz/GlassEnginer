@@ -589,6 +589,8 @@ struct MaterialBridgeCallbacks {
     material_range_count: *const c_void,
     material_last_error: *const c_void,
     material_get_by_name: *const c_void,
+    // Anadido AL FINAL (.147 MaterialPropertyBlock): mismo orden en C#.
+    material_set_property_color: *const c_void,
 }
 
 /// Inicializador managed del puente de materiales (`InitMaterialBridge`).
@@ -1834,6 +1836,7 @@ impl ScriptHost {
                     material_range_count: crate::bindings::material_range_count as *const c_void,
                     material_last_error: crate::bindings::material_last_error as *const c_void,
                     material_get_by_name: crate::bindings::material_get_by_name as *const c_void,
+                    material_set_property_color: crate::bindings::material_set_property_color as *const c_void,
                 }));
             }
         } else {

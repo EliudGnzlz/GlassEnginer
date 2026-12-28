@@ -213,6 +213,24 @@ namespace UnityEngine
         public void SetTexture(string name, Texture value) => _texturas[Clave(name)] = value;
         public Texture? GetTexture(string name) =>
             _texturas.TryGetValue(Clave(name), out var v) ? v : null;
+        /// Color que llega a GPU (.147): _BaseColor manda sobre _Color,
+        /// igual que Material.SetColor; tambien acepta SetVector.
+        internal bool IntentarColorGpu(out Color color)
+        {
+            foreach (string nombre in new[] { "_BaseColor", "_Color" })
+            {
+                string clave = Clave(nombre);
+                if (_colores.TryGetValue(clave, out color)) return true;
+                if (_vectores.TryGetValue(clave, out var v))
+                {
+                    color = new Color(v.x, v.y, v.z, v.w);
+                    return true;
+                }
+            }
+            color = Color.clear;
+            return false;
+        }
+
         internal void CopiarA(MaterialPropertyBlock destino)
         {
             destino.Clear();

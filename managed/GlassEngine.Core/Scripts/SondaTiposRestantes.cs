@@ -46,10 +46,26 @@ namespace GlassEngine.Core.Scripts
             mr.SetPropertyBlock(bloque);
             var leido = new MaterialPropertyBlock();
             mr.GetPropertyBlock(leido);
+            // .147: copia al fijar (mutar despues no cambia lo fijado),
+            // indice separado y null limpia, como Unity.
+            bloque.SetColor("_Color", Color.green);
+            var leido2 = new MaterialPropertyBlock();
+            mr.GetPropertyBlock(leido2);
+            var bloqueIdx = new MaterialPropertyBlock();
+            bloqueIdx.SetColor("_BaseColor", Color.blue);
+            mr.SetPropertyBlock(bloqueIdx, 1);
+            var leidoIdx = new MaterialPropertyBlock();
+            mr.GetPropertyBlock(leidoIdx, 1);
+            mr.SetPropertyBlock(null);
+            var leidoNulo = new MaterialPropertyBlock();
+            mr.GetPropertyBlock(leidoNulo);
             Resultado("MaterialPropertyBlock",
                 !bloque.isEmpty && leido.GetFloat("_Brillo") == 2.5f &&
-                leido.GetColor("_Tinte").r == 1f && leido.HasProperty("_Tinte"),
-                $"brillo={leido.GetFloat("_Brillo")}");
+                leido.GetColor("_Tinte").r == 1f && leido.HasProperty("_Tinte") &&
+                leido2.GetColor("_Color").r == 0f &&
+                leidoIdx.GetColor("_BaseColor").b == 1f &&
+                leidoNulo.isEmpty,
+                $"brillo={leido.GetFloat("_Brillo")} copiaR={leido2.GetColor("_Color").r} idxB={leidoIdx.GetColor("_BaseColor").b} nuloVacio={leidoNulo.isEmpty}");
 
             // UI ambiguos: resuelven al tipo de UnityEngine.UI.
             var raw = gameObject.AddComponent<RawImage>();

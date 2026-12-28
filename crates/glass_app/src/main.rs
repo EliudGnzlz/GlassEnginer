@@ -255,6 +255,9 @@ struct EngineMaterialBridge {
     materiales: Arc<Mutex<std::collections::HashMap<String, glass_core::MaterialData>>>,
     material_instances: Arc<Mutex<std::collections::HashMap<(u64, u32), glass_core::MaterialData>>>,
     render_shared_overrides: Arc<Mutex<std::collections::HashMap<(u64, u32), String>>>,
+    /// Colores MaterialPropertyBlock por (entidad, indice de material);
+    /// -1 = todo el renderer. Compartido con la app para el dibujo.
+    property_block_colors: Arc<Mutex<std::collections::HashMap<(u64, i32), [f32; 4]>>>,
     handles: Mutex<std::collections::HashMap<u32, EntradaHandle>>,
     next_slot: Mutex<u32>,
     last_error: Mutex<String>,
@@ -609,6 +612,27 @@ impl MaterialBridge for EngineMaterialBridge {
             .get(&mesh.modelo)
             .map(|r| r.len() as u32)
             .unwrap_or(0)
+    }
+
+    fn material_set_property_color(
+        &self,
+        entity_id: u64,
+        range: i32,
+        color: Option<[f32; 4]>,
+    ) -> Result<(), String> {
+        if range < -1 {
+            return Err(format!("indice de material invalido: {range}"));
+        }
+        let mut mapa = bloquear(&self.property_block_colors);
+        match color {
+            Some(c) => {
+                mapa.insert((entity_id, range), c);
+            }
+            None => {
+                mapa.remove(&(entity_id, range));
+            }
+        }
+        Ok(())
     }
 
     fn material_last_error(&self) -> String {
@@ -5089,6 +5113,9 @@ struct GlassEngineApp {
     /// nombre del activo en la caché. No tocan el SceneState.
     /// Compartido con `EngineMaterialBridge`.
     pub render_shared_overrides: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(u64, u32), String>>>,
+    /// Colores MaterialPropertyBlock por (entidad, indice); -1 = todo
+    /// el renderer. Compartido con `EngineMaterialBridge`.
+    pub property_block_colors: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(u64, i32), [f32; 4]>>>,
     /// Colores por vértice de runtime (Mesh.colors32), compartido con
     /// `EngineMeshBridge`; `colores_vertice_construidos` recuerda la
     /// versión ya subida a GPU por clave.
@@ -5692,6 +5719,21 @@ fn resolver_material_rango(
         .find_map(|n| materiales.get(n).cloned())
 }
 
+/// Color efectivo con MaterialPropertyBlock, como Unity: el bloque
+/// por indice de material manda sobre el de todo el renderer (-1) y
+/// ambos reemplazan el `_Color`/`_BaseColor` del material resuelto.
+fn color_con_property_block(
+    mapa: &std::collections::HashMap<(u64, i32), [f32; 4]>,
+    entidad: u64,
+    indice_material: i32,
+    base: [f32; 4],
+) -> [f32; 4] {
+    mapa.get(&(entidad, indice_material))
+        .or_else(|| mapa.get(&(entidad, -1)))
+        .copied()
+        .unwrap_or(base)
+}
+
 #[cfg(test)]
 mod tests_resolucion_rango {
     use super::*;
@@ -5740,6 +5782,21 @@ mod tests_resolucion_rango {
     fn inexistente_se_salta() {
         let r = resolver_material_rango(None, Some("no"), Some("tampoco"), Some("unico"), &cache());
         assert_eq!(r.map(|m| m.roughness), Some(0.3));
+    }
+
+    #[test]
+    fn property_block_indice_manda_sobre_todo_y_base() {
+        let mut m = std::collections::HashMap::new();
+        m.insert((7, -1), [1.0, 0.0, 0.0, 1.0]);
+        m.insert((7, 2), [0.0, 1.0, 0.0, 0.5]);
+        let base = [0.2, 0.2, 0.2, 1.0];
+        assert_eq!(color_con_property_block(&m, 7, 2, base), [0.0, 1.0, 0.0, 0.5]);
+        assert_eq!(color_con_property_block(&m, 7, 0, base), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(color_con_property_block(&m, 8, 2, base), base);
+        m.remove(&(7, 2));
+        assert_eq!(color_con_property_block(&m, 7, 2, base), [1.0, 0.0, 0.0, 1.0]);
+        m.remove(&(7, -1));
+        assert_eq!(color_con_property_block(&m, 7, 2, base), base);
     }
 
     #[test]
@@ -7041,6 +7098,7 @@ impl GlassEngineApp {
             materiales: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             material_instances: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             render_shared_overrides: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            property_block_colors: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             mesh_vertex_colors: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             colores_vertice_construidos: std::collections::HashMap::new(),
 
@@ -10070,6 +10128,10 @@ fn lanzar_hub_al_salir() {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.property_block_colors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         supervivientes_vivos
     }
 
@@ -11686,6 +11748,10 @@ fn lanzar_hub_al_salir() {
                     .unwrap_or_else(|e| e.into_inner())
                     .clear();
                 self.render_shared_overrides
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                self.property_block_colors
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clear();
@@ -16278,6 +16344,10 @@ for name in wanted {
                     for (k, v) in g.iter() { m.entry(k.0).or_default().insert(*k, v.clone()); }
                     m
                 };
+                let property_colors_frame: std::collections::HashMap<(u64, i32), [f32; 4]> = {
+                    let g = self.property_block_colors.lock().unwrap_or_else(|e| e.into_inner());
+                    g.clone()
+                };
                 let mut poda_instancias: Vec<(u64, u32)> = Vec::new();
                 let mut poda_overrides: Vec<(u64, u32)> = Vec::new();
                 let has_sun_frame = if scene.main_light().is_some() { 1.0 } else { 0.0 };
@@ -16768,7 +16838,7 @@ for name in wanted {
                                     // de la entidad: su material de caché es sintético
                                     // y blanco (defecto histórico que la rama original evitaba).
                                     draw_items.push((
-                                        obj_col,
+                                        color_con_property_block(&property_colors_frame, ent.id, indice_submesh.map(|i| i as i32).unwrap_or(-1), obj_col),
                                         [0.0, 0.9, 1.0, has_sun],
                                         cache
                                             .set_for_image(None, None)
@@ -16817,7 +16887,7 @@ for name in wanted {
                                         renderer.ensure_material_pipeline(n);
                                     }
                                     draw_items.push((
-                                        mat.albedo,
+                                        color_con_property_block(&property_colors_frame, ent.id, indice_submesh.map(|i| i as i32).unwrap_or(-1), mat.albedo),
                                         [mat.metallic, mat.roughness, 1.0, has_sun],
                                         tex_set,
                                         (range.first_index, range.index_count),
@@ -16855,7 +16925,7 @@ for name in wanted {
                                     Some(m) => [m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2], 1.0],
                                     None => [0.0, 0.0, 0.0, 0.0],
                                 };
-                                draw_items.push((c, mp, tex_set, (range.first_index, range.index_count), em_r, [1.0, 1.0, 0.0, 0.0], extra_r));
+                                draw_items.push((color_con_property_block(&property_colors_frame, ent.id, indice_submesh.map(|i| i as i32).unwrap_or(-1), c), mp, tex_set, (range.first_index, range.index_count), em_r, [1.0, 1.0, 0.0, 0.0], extra_r));
                             }
                         }
                         if draw_items.is_empty() {
@@ -16966,6 +17036,7 @@ for name in wanted {
                                 (c, mp, tex_set, em_fb, [1.0, 1.0, 0.0, 0.0], extra_fb)
                             };
                             let (c, mp, tex_set, em_fb, tiling_fb, extra_fb) = lote_fb;
+                            let c = color_con_property_block(&property_colors_frame, ent.id, 0, c);
                             if let Some(n) = &extra_fb.4 {
                                 renderer.ensure_material_pipeline(n);
                             }
@@ -19860,6 +19931,7 @@ impl ApplicationHandler for GlassEngineApp {
             materiales: self.materiales.clone(),
             material_instances: self.material_instances.clone(),
             render_shared_overrides: self.render_shared_overrides.clone(),
+            property_block_colors: self.property_block_colors.clone(),
             handles: Mutex::new(std::collections::HashMap::new()),
             next_slot: Mutex::new(1),
             last_error: Mutex::new(String::new()),

@@ -241,6 +241,30 @@ pub unsafe extern "C" fn mesh_vertex_count(entity_id: u64) -> i32 {
         .unwrap_or(BRIDGE_ERR_BRIDGE)
 }
 
+/// Color de MaterialPropertyBlock: `has = 0` limpia el bloque de ese
+/// indice (-1 = todo el renderer); con `has != 0` fija RGBA.
+#[no_mangle]
+/// # Safety
+/// No dereferencia punteros; la invoca el host C# con el puente inicializado.
+pub unsafe extern "C" fn material_set_property_color(
+    entity_id: u64,
+    range: i32,
+    has: i32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+) -> i32 {
+    std::panic::catch_unwind(|| {
+        let color = (has != 0).then_some([r, g, b, a]);
+        match crate::bridge::material_set_property_color(entity_id, range, color) {
+            Ok(()) => BRIDGE_OK,
+            Err(_) => BRIDGE_ERR_NOT_FOUND,
+        }
+    })
+    .unwrap_or(BRIDGE_ERR_BRIDGE)
+}
+
 #[cfg(test)]
 mod material_tests {
     use super::*;
@@ -253,6 +277,7 @@ mod material_tests {
         jsons: Mutex<HashMap<u32, String>>,
         last_error: Mutex<String>,
         handle: u32,
+        property_colors: std::sync::Arc<Mutex<Vec<(u64, i32, Option<[f32; 4]>)>>>,
     }
 
     impl crate::bridge::MaterialBridge for FakeMaterialBridge {
@@ -279,6 +304,18 @@ mod material_tests {
         fn material_last_error(&self) -> String {
             self.last_error.lock().map(|e| e.clone()).unwrap_or_default()
         }
+        fn material_set_property_color(
+            &self,
+            entity_id: u64,
+            range: i32,
+            color: Option<[f32; 4]>,
+        ) -> Result<(), String> {
+            self.property_colors
+                .lock()
+                .map_err(|e| e.to_string())?
+                .push((entity_id, range, color));
+            Ok(())
+        }
     }
 
     fn handle_fijo() -> u32 {
@@ -293,6 +330,7 @@ mod material_tests {
             jsons: Mutex::new(m),
             last_error: Mutex::new(String::new()),
             handle: handle_fijo(),
+            property_colors: std::sync::Arc::new(Mutex::new(Vec::new())),
         }));
         guard
     }
@@ -333,6 +371,39 @@ mod material_tests {
         let r = unsafe { mesh_set_vertex_colors(77, 1, std::ptr::null(), 4) };
         assert_eq!(r, BRIDGE_ERR_NULL_PTR);
         crate::bridge::register_mesh_bridge(Box::new(crate::bridge::NullMeshBridge));
+    }
+
+    #[test]
+    fn property_block_color_llega_al_puente_y_limpia() {
+        let _g = MATERIAL_FFI_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let recibidos = std::sync::Arc::new(Mutex::new(Vec::new()));
+        crate::bridge::register_material_bridge(Box::new(FakeMaterialBridge {
+            jsons: Mutex::new(HashMap::new()),
+            last_error: Mutex::new(String::new()),
+            handle: handle_fijo(),
+            property_colors: recibidos.clone(),
+        }));
+        assert_eq!(
+            unsafe { material_set_property_color(7, -1, 1, 1.0, 0.0, 0.0, 1.0) },
+            BRIDGE_OK
+        );
+        assert_eq!(
+            unsafe { material_set_property_color(7, 2, 1, 0.0, 1.0, 0.0, 0.5) },
+            BRIDGE_OK
+        );
+        assert_eq!(
+            unsafe { material_set_property_color(7, -1, 0, 0.0, 0.0, 0.0, 0.0) },
+            BRIDGE_OK
+        );
+        assert_eq!(
+            *recibidos.lock().unwrap(),
+            vec![
+                (7, -1, Some([1.0, 0.0, 0.0, 1.0])),
+                (7, 2, Some([0.0, 1.0, 0.0, 0.5])),
+                (7, -1, None),
+            ]
+        );
+        restore_material();
     }
 
     fn restore_material() {
