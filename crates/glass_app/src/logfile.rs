@@ -470,7 +470,9 @@ fn instalar_manejador_crash(ruta_crash: &Path) {
 }
 
 /// Nombre corto de un código de excepción Windows, para el informe.
-/// Pura y sin cfg: el test la cubre también en Linux.
+/// Pura; en Linux solo la ejerce el test (sin esto, dead_code con
+/// -D warnings en el build del binario).
+#[cfg(any(windows, test))]
 pub fn nombre_excepcion_windows(codigo: u32) -> &'static str {
     match codigo {
         0xC000_0005 => "ACCESS_VIOLATION",
