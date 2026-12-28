@@ -2146,6 +2146,7 @@ dependencies = [
  "log",
  "raw-window-handle",
  "serde_json",
+ "windows-sys 0.61.2",
  "winit",
  "x11rb",
 ]

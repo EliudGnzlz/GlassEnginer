@@ -22174,6 +22174,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // fpe|ill levanta la señal nada más arrancar para verificar que
     // el informe con backtrace queda en glass_crash.log y que el
     // proceso muere con la señal, no con un exit limpio.
+    // Sonda Windows: GLASS_CRASH_TEST=segv escribe en la dirección 0
+    // (ACCESS_VIOLATION real) nada más arrancar, antes de ventana y
+    // Vulkan, para verificar glass_crash.log + glass_crash.dmp.
+    #[cfg(all(debug_assertions, windows))]
+    if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("segv") {
+        let nulo = std::hint::black_box(0usize) as *mut u8;
+        unsafe { nulo.write_volatile(1) };
+    }
+
     #[cfg(all(debug_assertions, unix))]
     if let Ok(sonda) = std::env::var("GLASS_CRASH_TEST") {
         let senal = match sonda.as_str() {

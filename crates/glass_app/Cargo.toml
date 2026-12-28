@@ -41,6 +41,18 @@ serde_json.workspace = true
 gilrs = "0.10"
 image = { workspace = true, features = ["exr"] }
 
+[target.'cfg(windows)'.dependencies]
+# Volcado de crash nativo (logfile.rs): SetUnhandledExceptionFilter y
+# MiniDumpWriteDump (dbghelp). Solo Windows; features mínimas.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle.workspace = true
 x11rb = "0.13"

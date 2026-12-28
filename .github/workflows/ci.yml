@@ -68,3 +68,56 @@ jobs:
         # xvfb + lavapipe: los tests que tocan Vulkan corren headless con el
         # ICD de software de Mesa localizado en el paso anterior.
         run: xvfb-run -a cargo test --workspace --locked
+
+  windows-crash:
+    name: Crash nativo Windows (sonda GLASS_CRASH_TEST)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache de cargo
+        uses: Swatinem/rust-cache@v2
+
+      # Debug a propósito: la sonda GLASS_CRASH_TEST solo existe con
+      # debug_assertions. El crash se dispara nada más arrancar,
+      # antes de ventana y Vulkan, así que el runner no necesita GPU.
+      - name: Build de glass_app (debug, con sonda)
+        run: cargo build -p glass_app --locked
+
+      - name: Sonda de crash (ACCESS_VIOLATION) y asserts del volcado
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $datos = Join-Path $env:RUNNER_TEMP 'glass-crash'
+          New-Item -ItemType Directory -Force -Path $datos | Out-Null
+          $env:GLASS_LAUNCHER_HOME = $datos
+          $env:GLASS_CRASH_TEST = 'segv'
+          # Binario GUI-subsystem: Start-Process -Wait es la vía que
+          # espera y devuelve el código de salida real.
+          $proc = Start-Process -FilePath 'target/debug/glass_app.exe' -Wait -PassThru -NoNewWindow
+          Write-Host "Codigo de salida de la sonda: $($proc.ExitCode)"
+          if ($proc.ExitCode -eq 0) {
+            throw 'La sonda GLASS_CRASH_TEST=segv salio con codigo 0: no hubo crash.'
+          }
+          $log = Join-Path $datos 'glass_crash.log'
+          $dmp = Join-Path $datos 'glass_crash.dmp'
+          foreach ($f in @($log, $dmp)) {
+            if (-not (Test-Path $f)) { throw "Falta $f tras el crash." }
+            $tam = (Get-Item $f).Length
+            Write-Host "$f : $tam bytes"
+            if ($tam -le 0) { throw "$f existe pero esta vacio." }
+          }
+          $texto = Get-Content $log -Raw
+          Write-Host "--- glass_crash.log ---"
+          Write-Host $texto
+          if ($texto -notmatch 'CRASH NATIVO: ACCESS_VIOLATION') {
+            throw 'glass_crash.log no lleva la cabecera ACCESS_VIOLATION.'
+          }
+          if ($texto -notmatch 'Minidump escrito') {
+            throw 'glass_crash.log no confirma el minidump escrito.'
+          }
+          Write-Host 'Sonda Windows OK: crash observable con log y minidump.'
