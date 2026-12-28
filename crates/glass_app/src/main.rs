@@ -22157,6 +22157,25 @@ fn delta_expulsion_ms(bruto_ms: f64, resto_ms: &mut f64) -> u64 {
     entero as u64
 }
 
+/// Recursión genuina de la sonda de stack overflow: marco grande
+/// y uso tras la llamada (sin tail-call), agota la pila del hilo
+/// principal en miles de marcos, no en millones. Incondicional a
+/// propósito: es la sonda.
+#[cfg(debug_assertions)]
+#[allow(unconditional_recursion)]
+#[inline(never)]
+fn recursion_sonda_crash(profundidad: u64) -> u64 {
+    let mut bloque = [0u8; 4096];
+    unsafe {
+        std::ptr::write_volatile(bloque.as_mut_ptr(), profundidad as u8);
+        std::ptr::write_volatile(bloque.as_mut_ptr().add(4095), 1);
+    }
+    std::hint::black_box(&bloque);
+    let resto = recursion_sonda_crash(profundidad + 1);
+    let primero = unsafe { std::ptr::read_volatile(bloque.as_ptr()) };
+    resto + primero as u64
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ruta_log = logfile::iniciar();
     log::info!("Registro de la sesión en {}", ruta_log.display());
@@ -22192,6 +22211,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // crash nativo: si glass_crash.log/.dmp no aparecen, el filtro
     // quedó pisado por CoreCLR y hay que reinstalarlo tras el host,
     // como las señales. Sin ScriptHost no hay sonda válida: salida 3.
+    // Sonda stack-overflow sin CoreCLR: recursión genuina nada más
+    // arrancar. En Linux el SIGSEGV del guard llega directo a
+    // nuestro manejador, que debe escribir desde la altstack
+    // propia (exit 139). Con CoreCLR cargado el camino medido es
+    // otro: CoreCLR detecta el overflow, imprime «Stack
+    // overflow.», llama abort() y nuestro manejador SIGABRT
+    // escribe el informe (exit 134); esa es la sonda
+    // stack-overflow-post-coreclr de abajo.
+    #[cfg(debug_assertions)]
+    if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("stack-overflow") {
+        log::info!("SONDA stack-overflow: recursión nativa ahora sin CoreCLR");
+        std::hint::black_box(recursion_sonda_crash(0));
+        std::process::exit(4);
+    }
+
     // Sonda stack-overflow-post-coreclr: misma inicialización real
     // y código gestionado ejecutado, pero el crash es recursión
     // nativa genuina hasta agotar la pila. En Linux el manejador
@@ -22236,24 +22270,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             log::info!(
                 "SONDA stack-overflow: recursión nativa ahora tras código gestionado"
             );
-            // Recursión genuina con marco grande y uso tras la
-            // llamada (sin tail-call): agota la pila del hilo
-            // principal en miles de marcos, no en millones.
-            // Recursión incondicional a propósito: es la sonda.
-            #[allow(unconditional_recursion)]
-            #[inline(never)]
-            fn recursion_sonda(profundidad: u64) -> u64 {
-                let mut bloque = [0u8; 4096];
-                unsafe {
-                    std::ptr::write_volatile(bloque.as_mut_ptr(), profundidad as u8);
-                    std::ptr::write_volatile(bloque.as_mut_ptr().add(4095), 1);
-                }
-                std::hint::black_box(&bloque);
-                let resto = recursion_sonda(profundidad + 1);
-                let primero = unsafe { std::ptr::read_volatile(bloque.as_ptr()) };
-                resto + primero as u64
-            }
-            std::hint::black_box(recursion_sonda(0));
+            std::hint::black_box(recursion_sonda_crash(0));
             std::process::exit(4);
         }
         // Fallo real de memoria en ambas plataformas, no raise():

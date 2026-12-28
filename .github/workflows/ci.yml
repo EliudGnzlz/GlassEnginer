@@ -95,8 +95,8 @@ jobs:
           fi
           # 139 = 128 + SIGSEGV: muerte por la señal original tras
           # escribir el informe (SA_NODEFER), no exit limpio.
-          if [ "$codigo" -ne 139 ]; then
-            echo "La sonda no murio por SIGSEGV (esperado 139)."
+          if [ "$codigo" -ne 134 ]; then
+            echo "La sonda post-CoreCLR no murio por SIGABRT de CoreCLR (esperado 134)."
             exit 1
           fi
           echo "--- glass.log ---"
@@ -130,9 +130,12 @@ jobs:
           echo "Sonda post-CoreCLR Linux OK: el manejador sobrevive a CoreCLR."
 
       # Stack overflow genuino tras CoreCLR: recursión nativa real
-      # con la pila agotada. Sin altstack propia (SA_ONSTACK) el
-      # manejador no tiene dónde correr y no queda informe; con
-      # ella debe quedar cabecera SIGSEGV + backtrace y muerte 139.
+      # con la pila agotada. Camino medido en CI: CoreCLR detecta
+      # el overflow (imprime «Stack overflow.»), llama abort() y
+      # nuestro manejador SIGABRT, corriendo en la altstack propia
+      # de 1 MiB, escribe cabecera + backtrace; muerte 134. Sin
+      # CoreCLR (segunda corrida de este paso) el SIGSEGV del
+      # guard llega directo al manejador: cabecera SIGSEGV, 139.
       - name: Sonda de stack overflow post-CoreCLR (Linux) y asserts
         run: |
           datos="$RUNNER_TEMP/glass-crash-stack-overflow-linux"
@@ -173,15 +176,47 @@ jobs:
           echo "$log : $(stat -c%s "$log") bytes"
           echo "--- glass_crash.log stack-overflow ---"
           cat "$log"
-          grep -Eq 'CRASH NATIVO: SIGSEGV si_code=[12] si_addr=0x[0-9a-f]+ pid=[0-9]+ tid=[0-9]+' "$log" || {
-            echo "glass_crash.log no lleva la cabecera SIGSEGV del overflow."
+          grep -Eq 'CRASH NATIVO: SIGABRT si_code=-6 si_addr=0x[0-9a-f]+ pid=[0-9]+ tid=[0-9]+' "$log" || {
+            echo "glass_crash.log no lleva la cabecera SIGABRT del overflow post-CoreCLR."
             exit 1
           }
           grep -q 'Backtrace nativo:' "$log" || {
             echo "glass_crash.log no lleva la seccion de backtrace."
             exit 1
           }
-          echo "Sonda stack-overflow Linux OK: informe escrito desde la altstack."
+          echo "Sonda stack-overflow post-CoreCLR Linux OK: informe SIGABRT escrito."
+          # Sin CoreCLR: SIGSEGV directo al manejador en la altstack.
+          datos="$RUNNER_TEMP/glass-crash-stack-overflow-linux-pre"
+          rm -rf "$datos"
+          mkdir -p "$datos"
+          set +e
+          GLASS_LAUNCHER_HOME="$datos" \
+          GLASS_CRASH_TEST='stack-overflow' \
+            ./target/debug/glass_app
+          codigo=$?
+          set -e
+          echo "Codigo de salida de la sonda stack-overflow sin CoreCLR: $codigo"
+          if [ "$codigo" -ne 139 ]; then
+            echo "La sonda sin CoreCLR no murio por SIGSEGV (esperado 139)."
+            exit 1
+          fi
+          log="$datos/glass_crash.log"
+          if [ ! -s "$log" ]; then
+            echo "Falta glass_crash.log tras el stack overflow sin CoreCLR."
+            exit 1
+          fi
+          echo "$log : $(stat -c%s "$log") bytes"
+          echo "--- glass_crash.log stack-overflow sin CoreCLR ---"
+          cat "$log"
+          grep -Eq 'CRASH NATIVO: SIGSEGV si_code=[12] si_addr=0x[0-9a-f]+ pid=[0-9]+ tid=[0-9]+' "$log" || {
+            echo "glass_crash.log no lleva la cabecera SIGSEGV del overflow sin CoreCLR."
+            exit 1
+          }
+          grep -q 'Backtrace nativo:' "$log" || {
+            echo "glass_crash.log sin CoreCLR no lleva la seccion de backtrace."
+            exit 1
+          }
+          echo "Sonda stack-overflow Linux OK: informe escrito desde la altstack en ambos caminos."
 
       - name: Tests del workspace
         # xvfb + lavapipe: los tests que tocan Vulkan corren headless con el
