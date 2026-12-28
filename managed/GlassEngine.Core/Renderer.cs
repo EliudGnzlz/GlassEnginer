@@ -83,6 +83,9 @@ public virtual void GetPropertyBlock(MaterialPropertyBlock destination, int mate
 
 private void FijarPropertyBlock(MaterialPropertyBlock? properties, int indice)
 {
+    // Indice invalido: ni espejo local ni GPU, para que GetPropertyBlock
+    // nunca devuelva un bloque que el motor no acepto.
+    if (indice < -1) return;
     if (properties is null)
     {
         _propertyBlocks.Remove(indice);
@@ -105,13 +108,16 @@ private void LeerPropertyBlock(MaterialPropertyBlock destination, int indice)
 
 private void EmpujarColorGpu(int indice, MaterialPropertyBlock? bloque)
 {
-    if (gameObject is null || EntityId == 0) return;
+    // Renderer aun sin entidad (creado suelto, no se dibuja): el espejo
+    // local queda y el empuje ocurre al fijar de nuevo ya en escena.
+    ulong entidad = EntityId != 0 ? EntityId : (gameObject?.EntityId ?? 0);
+    if (entidad == 0) return;
     if (bloque is not null && bloque.IntentarColorGpu(out var color))
         GlassEngine.Core.RuntimeBridge.MaterialSetPropertyColor(
-            EntityId, indice, true, color.r, color.g, color.b, color.a);
+            entidad, indice, true, color.r, color.g, color.b, color.a);
     else
         GlassEngine.Core.RuntimeBridge.MaterialSetPropertyColor(
-            EntityId, indice, false, 0f, 0f, 0f, 0f);
+            entidad, indice, false, 0f, 0f, 0f, 0f);
 }
 
 /// <summary>Si el renderer está visible (respaldo v1).</summary>

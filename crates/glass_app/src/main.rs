@@ -5725,10 +5725,13 @@ fn resolver_material_rango(
 fn color_con_property_block(
     mapa: &std::collections::HashMap<(u64, i32), [f32; 4]>,
     entidad: u64,
-    indice_material: i32,
+    indice_material: Option<i32>,
     base: [f32; 4],
 ) -> [f32; 4] {
-    mapa.get(&(entidad, indice_material))
+    // Sin indice de submesh conocido solo aplica el bloque global;
+    // nunca se confunde con el indice 0.
+    indice_material
+        .and_then(|i| mapa.get(&(entidad, i)))
         .or_else(|| mapa.get(&(entidad, -1)))
         .copied()
         .unwrap_or(base)
@@ -5790,13 +5793,16 @@ mod tests_resolucion_rango {
         m.insert((7, -1), [1.0, 0.0, 0.0, 1.0]);
         m.insert((7, 2), [0.0, 1.0, 0.0, 0.5]);
         let base = [0.2, 0.2, 0.2, 1.0];
-        assert_eq!(color_con_property_block(&m, 7, 2, base), [0.0, 1.0, 0.0, 0.5]);
-        assert_eq!(color_con_property_block(&m, 7, 0, base), [1.0, 0.0, 0.0, 1.0]);
-        assert_eq!(color_con_property_block(&m, 8, 2, base), base);
+        assert_eq!(color_con_property_block(&m, 7, Some(2), base), [0.0, 1.0, 0.0, 0.5]);
+        assert_eq!(color_con_property_block(&m, 7, Some(0), base), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(color_con_property_block(&m, 8, Some(2), base), base);
         m.remove(&(7, 2));
-        assert_eq!(color_con_property_block(&m, 7, 2, base), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(color_con_property_block(&m, 7, Some(2), base), [1.0, 0.0, 0.0, 1.0]);
         m.remove(&(7, -1));
-        assert_eq!(color_con_property_block(&m, 7, 2, base), base);
+        assert_eq!(color_con_property_block(&m, 7, Some(2), base), base);
+        // Sin indice conocido no se lee el bloque del indice 0.
+        m.insert((7, 0), [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(color_con_property_block(&m, 7, None, base), base);
     }
 
     #[test]
@@ -16838,7 +16844,7 @@ for name in wanted {
                                     // de la entidad: su material de caché es sintético
                                     // y blanco (defecto histórico que la rama original evitaba).
                                     draw_items.push((
-                                        color_con_property_block(&property_colors_frame, ent.id, indice_submesh.map(|i| i as i32).unwrap_or(-1), obj_col),
+                                        color_con_property_block(&property_colors_frame, ent.id, indice_submesh.map(|i| i as i32), obj_col),
                                         [0.0, 0.9, 1.0, has_sun],
                                         cache
                                             .set_for_image(None, None)
@@ -16887,7 +16893,7 @@ for name in wanted {
                                         renderer.ensure_material_pipeline(n);
                                     }
                                     draw_items.push((
-                                        color_con_property_block(&property_colors_frame, ent.id, indice_submesh.map(|i| i as i32).unwrap_or(-1), mat.albedo),
+                                        color_con_property_block(&property_colors_frame, ent.id, indice_submesh.map(|i| i as i32), mat.albedo),
                                         [mat.metallic, mat.roughness, 1.0, has_sun],
                                         tex_set,
                                         (range.first_index, range.index_count),
@@ -16925,7 +16931,7 @@ for name in wanted {
                                     Some(m) => [m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2], 1.0],
                                     None => [0.0, 0.0, 0.0, 0.0],
                                 };
-                                draw_items.push((color_con_property_block(&property_colors_frame, ent.id, indice_submesh.map(|i| i as i32).unwrap_or(-1), c), mp, tex_set, (range.first_index, range.index_count), em_r, [1.0, 1.0, 0.0, 0.0], extra_r));
+                                draw_items.push((color_con_property_block(&property_colors_frame, ent.id, indice_submesh.map(|i| i as i32), c), mp, tex_set, (range.first_index, range.index_count), em_r, [1.0, 1.0, 0.0, 0.0], extra_r));
                             }
                         }
                         if draw_items.is_empty() {
@@ -17036,15 +17042,14 @@ for name in wanted {
                                 (c, mp, tex_set, em_fb, [1.0, 1.0, 0.0, 0.0], extra_fb)
                             };
                             let (c, mp, tex_set, em_fb, tiling_fb, extra_fb) = lote_fb;
-                            let c = color_con_property_block(&property_colors_frame, ent.id, 0, c);
                             if let Some(n) = &extra_fb.4 {
                                 renderer.ensure_material_pipeline(n);
                             }
                             if rangos_fb.is_empty() {
-                                draw_items.push((c, mp, tex_set, (0, ent_mesh.index_count), em_fb, tiling_fb, extra_fb.clone()));
+                                draw_items.push((color_con_property_block(&property_colors_frame, ent.id, Some(0), c), mp, tex_set, (0, ent_mesh.index_count), em_fb, tiling_fb, extra_fb.clone()));
                             } else {
-                                for r in rangos_fb {
-                                    draw_items.push((c, mp, tex_set, r, em_fb, tiling_fb, extra_fb.clone()));
+                                for (pos, r) in rangos_fb.into_iter().enumerate() {
+                                    draw_items.push((color_con_property_block(&property_colors_frame, ent.id, Some(pos as i32), c), mp, tex_set, r, em_fb, tiling_fb, extra_fb.clone()));
                                 }
                             }
                         }
