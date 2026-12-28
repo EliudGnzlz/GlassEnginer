@@ -6,6 +6,7 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+glass_hilo_crash.workspace = true
 log.workspace = true
 rayon = "1"
 thiserror.workspace = true

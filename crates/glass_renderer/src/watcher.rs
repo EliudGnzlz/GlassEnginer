@@ -1172,6 +1172,7 @@ fn lanzar_conversion(path: &Path, tx: &Sender<AssetReloadEvent>) {
 
     // Ejecutar conversión desatendida en un hilo separado para no bloquear
     thread::spawn(move || {
+        glass_core::hilo_crash::preparar_hilo_actual();
         let _en_vuelo = en_vuelo;
         // El turno de Blender (un solo proceso a la vez) se espera
         // dentro de `ejecutar_bridge_con_blender`, no aquí: así el

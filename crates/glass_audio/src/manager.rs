@@ -76,6 +76,7 @@ impl AudioSystem {
         let thread_handle = thread::Builder::new()
             .name("glass_audio_thread".to_string())
             .spawn(move || {
+                glass_hilo_crash::preparar_hilo_actual();
                 log::info!("glass_audio: Hilo de audio desacoplado iniciado.");
                 while !shutdown_clone.load(Ordering::Relaxed) {
                     let mut processed = 0;

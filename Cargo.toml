@@ -15,6 +15,7 @@ members = [
     "crates/glass_fbx",
     "crates/glass_ripper",
     "crates/glass_ui",
+    "crates/glass_hilo_crash",
 ]
 resolver = "2"
 
@@ -64,5 +65,6 @@ glass_mcp = { path = "crates/glass_mcp" }
 glass_audio = { path = "crates/glass_audio" }
 glass_physics = { path = "crates/glass_physics" }
 glass_particles = { path = "crates/glass_particles" }
+glass_hilo_crash = { path = "crates/glass_hilo_crash" }
 glass_mesh_edit = { path = "crates/glass_mesh_edit" }
 glass_launcher = { path = "crates/glass_launcher" }

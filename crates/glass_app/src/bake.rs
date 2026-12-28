@@ -202,7 +202,10 @@ pub fn load_imported_lightmaps(
             let handles: Vec<_> = rutas
                 .chunks(trozo)
                 .map(|parte| {
-                    s.spawn(|| parte.iter().map(&decodificar).collect::<Vec<_>>())
+                    s.spawn(|| {
+                        glass_core::hilo_crash::preparar_hilo_actual();
+                        parte.iter().map(&decodificar).collect::<Vec<_>>()
+                    })
                 })
                 .collect();
             handles

@@ -230,6 +230,57 @@ jobs:
           fi
           echo "Sonda stack-overflow Linux OK: informe escrito desde la altstack en ambos caminos."
 
+      # Stack overflow en un hilo secundario preparado (.140): el
+      # hilo pone su altstack de 256 KiB al nacer y desborda su
+      # pila. La línea SONDA con el tamaño medido discrimina la
+      # altstack propia de la de std (8192 bytes): sin preparación
+      # este assert cae aunque el informe llegara a escribirse.
+      - name: Sonda de stack overflow en hilo secundario (Linux) y asserts
+        run: |
+          datos="$RUNNER_TEMP/glass-crash-stack-overflow-hilo-linux"
+          rm -rf "$datos"
+          mkdir -p "$datos"
+          set +e
+          GLASS_LAUNCHER_HOME="$datos" \
+          GLASS_CRASH_TEST='stack-overflow-hilo' \
+            ./target/debug/glass_app
+          codigo=$?
+          set -e
+          echo "Codigo de salida de la sonda stack-overflow-hilo Linux: $codigo"
+          if [ "$codigo" -ne 139 ]; then
+            echo "La sonda en hilo secundario no murio por SIGSEGV (esperado 139)."
+            exit 1
+          fi
+          echo "--- glass.log ---"
+          cat "$datos/glass.log"
+          grep -Eq 'SONDA stack-overflow-hilo: garantia preparada=true altstack=(262144|[3-9][0-9]{5,}|[1-9][0-9]{6,}) bytes' "$datos/glass.log" || {
+            echo "glass.log no confirma altstack propia >= 262144 en el hilo secundario."
+            exit 1
+          }
+          log="$datos/glass_crash.log"
+          if [ ! -s "$log" ]; then
+            echo "Falta glass_crash.log tras el overflow en hilo secundario."
+            exit 1
+          fi
+          echo "$log : $(stat -c%s "$log") bytes"
+          echo "--- glass_crash.log stack-overflow-hilo ---"
+          cat "$log"
+          grep -Eq 'CRASH NATIVO: SIGSEGV si_code=[12] si_addr=0x[0-9a-f]+ pid=[0-9]+ tid=[0-9]+' "$log" || {
+            echo "glass_crash.log no lleva la cabecera SIGSEGV del overflow en hilo secundario."
+            exit 1
+          }
+          grep -q 'Backtrace nativo:' "$log" || {
+            echo "glass_crash.log en hilo secundario no lleva la seccion de backtrace."
+            exit 1
+          }
+          marcos=$(grep -c 'glass_app' "$log" || true)
+          echo "Marcos de backtrace con glass_app: $marcos"
+          if [ "$marcos" -lt 1 ]; then
+            echo "Backtrace sin marcos del binario: informe no discriminante."
+            exit 1
+          fi
+          echo "Sonda stack-overflow-hilo Linux OK: informe escrito desde la altstack del hilo secundario."
+
       - name: Tests del workspace
         # xvfb + lavapipe: los tests que tocan Vulkan corren headless con el
         # ICD de software de Mesa localizado en el paso anterior.
@@ -400,3 +451,71 @@ jobs:
             throw 'glass_crash.log no declara el minidump omitido en overflow.'
           }
           Write-Host 'Sonda stack-overflow Windows OK: cabecera escrita, minidump omitido declarado.'
+
+      # Stack overflow en hilo secundario preparado (.140): el hilo
+      # pone su reserva de pila (SetThreadStackGuarantee) al nacer
+      # y desborda. El VEH debe escribir la cabecera STACK_OVERFLOW
+      # igual que en el hilo principal y el proceso morir con
+      # 0xC00000FD.
+      - name: Sonda de stack overflow en hilo secundario (Windows) y asserts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $datos = Join-Path $env:RUNNER_TEMP 'glass-crash-stack-overflow-hilo'
+          if (Test-Path $datos) { Remove-Item -Recurse -Force $datos }
+          New-Item -ItemType Directory -Force -Path $datos | Out-Null
+          $env:GLASS_LAUNCHER_HOME = $datos
+          $env:GLASS_CRASH_TEST = 'stack-overflow-hilo'
+          $proc = Start-Process -FilePath 'target/release/glass_app.exe' -Wait -PassThru -NoNewWindow
+          Write-Host "Codigo de salida de la sonda stack-overflow-hilo: $($proc.ExitCode)"
+          if ($proc.ExitCode -ne -1073741571) {
+            throw "La sonda en hilo secundario no murio por STACK_OVERFLOW (esperado -1073741571, llego $($proc.ExitCode))."
+          }
+          $sesion = Get-Content (Join-Path $datos 'glass.log') -Raw
+          Write-Host '--- glass.log ---'
+          Write-Host $sesion
+          if ($sesion -notmatch 'SONDA stack-overflow-hilo: garantia preparada=true') {
+            throw 'glass.log no confirma la garantia de pila del hilo secundario.'
+          }
+          $log = Join-Path $datos 'glass_crash.log'
+          if (-not (Test-Path $log)) { throw 'Falta glass_crash.log tras el overflow en hilo secundario.' }
+          Write-Host "$log : $((Get-Item $log).Length) bytes"
+          $texto = Get-Content $log -Raw
+          Write-Host '--- glass_crash.log stack-overflow-hilo ---'
+          Write-Host $texto
+          if ($texto -notmatch 'CRASH NATIVO: STACK_OVERFLOW \(0xc00000fd\)') {
+            throw 'glass_crash.log no lleva la cabecera STACK_OVERFLOW del hilo secundario.'
+          }
+          Write-Host 'Sonda stack-overflow-hilo Windows OK: cabecera escrita desde el hilo secundario.'
+
+      # __fastfail medido, no de oidas: int 0x29 mata sin despachar
+      # a VEH ni al filtro UEF. Lo esperado y asertado es exit
+      # 0xC0000409 y NINGUN informe nuestro: es la evidencia de que
+      # en proceso no se puede, declarado en la .140. Si algun dia
+      # apareciera informe, este assert cae y la deuda se revisa.
+      - name: Sonda __fastfail (Windows) y asserts de lo no capturable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $datos = Join-Path $env:RUNNER_TEMP 'glass-crash-fastfail'
+          if (Test-Path $datos) { Remove-Item -Recurse -Force $datos }
+          New-Item -ItemType Directory -Force -Path $datos | Out-Null
+          $env:GLASS_LAUNCHER_HOME = $datos
+          $env:GLASS_CRASH_TEST = 'fastfail'
+          $proc = Start-Process -FilePath 'target/release/glass_app.exe' -Wait -PassThru -NoNewWindow
+          Write-Host "Codigo de salida de la sonda fastfail: $($proc.ExitCode)"
+          # 0xC0000409 STATUS_STACK_BUFFER_OVERRUN como entero con signo.
+          if ($proc.ExitCode -ne -1073740791) {
+            throw "La sonda fastfail no murio con 0xC0000409 (esperado -1073740791, llego $($proc.ExitCode))."
+          }
+          $sesion = Get-Content (Join-Path $datos 'glass.log') -Raw
+          Write-Host '--- glass.log ---'
+          Write-Host $sesion
+          if ($sesion -notmatch 'SONDA fastfail') {
+            throw 'glass.log no confirma que la sonda fastfail corrio.'
+          }
+          $log = Join-Path $datos 'glass_crash.log'
+          if ((Test-Path $log) -and ((Get-Content $log -Raw) -match 'CRASH NATIVO')) {
+            throw 'Aparecio informe nuestro tras __fastfail: la deuda declarada ya no es cierta, revisar.'
+          }
+          Write-Host 'Sonda fastfail OK: muerte 0xC0000409 sin informe en proceso, como se declara.'

@@ -2157,6 +2157,7 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-queue",
  "env_logger",
+ "glass_hilo_crash",
  "kira",
  "log",
 ]
@@ -2165,6 +2166,7 @@ dependencies = [
 name = "glass_core"
 version = "0.1.0"
 dependencies = [
+ "glass_hilo_crash",
  "image",
  "log",
  "raw-window-handle",
@@ -2215,6 +2217,15 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "ufbx",
+]
+
+[[package]]
+name = "glass_hilo_crash"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "log",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

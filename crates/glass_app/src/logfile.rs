@@ -248,6 +248,11 @@ pub fn iniciar() -> PathBuf {
 
     instalar_hook_panico(ruta.clone(), ruta_crash());
     instalar_manejador_crash(&ruta_crash());
+    // Pool global de rayon con garantía de pila por hilo: tiene que
+    // construirse aquí, antes de cualquier par_iter, o rayon crea
+    // el pool perezoso sin start_handler y sus hilos quedan con la
+    // altstack pequeña de std.
+    glass_core::preparar_pool_global_rayon();
     ruta
 }
 
@@ -366,9 +371,10 @@ extern "C" fn manejador_crash(
         // Guarda anti-deadlock del unwinder (no async-signal-safe).
         libc::signal(libc::SIGALRM, libc::SIG_DFL);
         libc::alarm(5);
-        // 32 marcos: en un hilo ajeno la altstack puede ser la
-        // pequeña de std (~SIGSTKSZ) y el frame del manejador debe
-        // caber; la cabecera ya está en disco antes de esto.
+        // 32 marcos: en un hilo ajeno sin preparar la altstack
+        // puede ser la pequeña de std (8192 bytes medidos) y el
+        // frame del manejador debe caber; la cabecera ya está en
+        // disco antes de esto.
         let mut marcos: [*mut libc::c_void; 32] = [std::ptr::null_mut(); 32];
         let total = libc::backtrace(marcos.as_mut_ptr(), marcos.len() as i32);
         if total > 0 {
@@ -465,9 +471,11 @@ const TAM_ALTSTACK_CRASH: usize = 1024 * 1024;
 /// strace en la .135), así que se sustituye por una propia de
 /// 1 MiB con fuga deliberada: debe vivir todo el proceso. Si ya
 /// hay una altstack de ese tamaño o mayor, se conserva. Es por
-/// hilo: cubre el hilo principal (donde corre Play); en hilos
-/// ajenos la altstack es la de std y la cabecera, escrita antes
-/// del backtrace, es lo garantizado.
+/// hilo: esta es la del principal (donde corre Play); los hilos
+/// propios del motor preparan la suya de 256 KiB al nacer
+/// (`glass_hilo_crash::preparar_hilo_actual`). En hilos ajenos
+/// (CoreCLR, driver, cpal) la altstack es la de su runtime y la
+/// cabecera, escrita antes del backtrace, es lo garantizado.
 #[cfg(unix)]
 fn instalar_altstack_crash() {
     unsafe {
@@ -838,7 +846,9 @@ fn instalar_manejador_crash(ruta_crash: &Path) {
         // la cabecera porque el filtro corre sobre la pila agotada.
         // 64 KiB sobran para cabecera + WriteFile (el minidump se
         // omite en overflow, ver filtro). Por hilo, como la
-        // altstack Unix: cubre el hilo principal.
+        // altstack Unix: esta es la del principal; los hilos
+        // propios del motor ponen la suya al nacer
+        // (`glass_hilo_crash::preparar_hilo_actual`).
         let mut garantia: u32 = 64 * 1024;
         if windows_sys::Win32::System::Threading::SetThreadStackGuarantee(&mut garantia) == 0 {
             log::warn!("SetThreadStackGuarantee falló; un stack overflow puede no dejar informe");

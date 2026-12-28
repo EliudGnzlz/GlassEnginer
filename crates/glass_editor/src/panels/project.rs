@@ -1773,6 +1773,7 @@ impl ProjectPanel {
         let lanzado = std::thread::Builder::new()
             .name("glass-importar-soltados".into())
             .spawn(move || {
+                glass_core::hilo_crash::preparar_hilo_actual();
                 let mut importados: Vec<PathBuf> = Vec::new();
                 let mut errores: Vec<String> = Vec::new();
                 for ruta in &rutas {

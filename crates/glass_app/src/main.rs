@@ -7171,6 +7171,7 @@ impl GlassEngineApp {
         match std::thread::Builder::new()
             .name("glass-mcp-stdio".to_string())
             .spawn(move || {
+                glass_core::hilo_crash::preparar_hilo_actual();
                 log::info!("MCP en vivo: hilo stdio sirviendo la escena del editor.");
                 server.run_stdio_loop();
                 log::info!(
@@ -8947,6 +8948,7 @@ fn lanzar_hub_al_salir() {
                     let mut handles = Vec::new();
                     for parte in a_cargar.chunks(trozo) {
                         handles.push(s.spawn(move || {
+                            glass_core::hilo_crash::preparar_hilo_actual();
                             parte
                                 .iter()
                                 .filter_map(|ruta| {
@@ -9188,6 +9190,7 @@ fn lanzar_hub_al_salir() {
                     let mut handles = Vec::new();
                     for parte in a_cargar.chunks(trozo) {
                         handles.push(s.spawn(move || {
+                            glass_core::hilo_crash::preparar_hilo_actual();
                             parte
                                 .iter()
                                 .filter_map(|ruta| {
@@ -22224,6 +22227,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         log::info!("SONDA stack-overflow: recursión nativa ahora sin CoreCLR");
         std::hint::black_box(recursion_sonda_crash(0));
         std::process::exit(4);
+    }
+
+    // Sonda stack-overflow en hilo secundario preparado: el hilo
+    // pone su garantía de pila al nacer (altstack 256 KiB en Unix,
+    // reserva 64 KiB en Windows) y desborda su pila con recursión
+    // genuina. Sin la preparación, en Unix correría sobre la
+    // altstack de std (8192 bytes) y en Windows sin reserva: la
+    // línea SONDA con el tamaño medido discrimina ambas cosas.
+    // Linux: exit 139 con cabecera SIGSEGV + backtrace. Windows:
+    // el VEH escribe la cabecera STACK_OVERFLOW y el proceso muere
+    // con 0xC00000FD, como en el hilo principal.
+    #[cfg(debug_assertions)]
+    if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("stack-overflow-hilo") {
+        let hilo = std::thread::Builder::new()
+            .name("glass-sonda-overflow".to_string())
+            .spawn(|| {
+                let preparada = glass_core::hilo_crash::preparar_hilo_actual();
+                #[cfg(unix)]
+                log::info!(
+                    "SONDA stack-overflow-hilo: garantia preparada={} altstack={} bytes, recursión nativa ahora",
+                    preparada,
+                    glass_core::hilo_crash::tamano_altstack_actual().unwrap_or(0)
+                );
+                #[cfg(not(unix))]
+                log::info!(
+                    "SONDA stack-overflow-hilo: garantia preparada={} recursión nativa ahora",
+                    preparada
+                );
+                std::hint::black_box(recursion_sonda_crash(0));
+            })
+            .expect("hilo de sonda");
+        let _ = hilo.join();
+        std::process::exit(4);
+    }
+
+    // Sonda __fastfail (solo Windows): int 0x29 con el código en
+    // rcx es exactamente lo que emite el intrínseco __fastfail.
+    // El kernel mata el proceso sin despachar a VEH ni al filtro
+    // UEF: esta sonda mide esa imposibilidad en proceso (exit
+    // 0xC0000409 y ningún informe nuestro) para declararla con
+    // evidencia, no de oídas. Lo que sí se puede en proceso ya
+    // está: si un 0xC0000409 llegara despachado como excepción
+    // normal, el filtro UEF lo escribe con minidump.
+    #[cfg(all(debug_assertions, windows))]
+    if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("fastfail") {
+        log::info!("SONDA fastfail: __fastfail ahora (int 0x29)");
+        unsafe {
+            // FAST_FAIL_FATAL_APP_EXIT = 7.
+            std::arch::asm!("int 0x29", in("rcx") 7u64, options(noreturn));
+        }
     }
 
     // Sonda stack-overflow-post-coreclr: misma inicialización real

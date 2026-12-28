@@ -233,6 +233,9 @@ impl PhysicsWorld {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .thread_name(|i| format!("glass-phys-{i}"))
+                .start_handler(|_| {
+                    glass_core::hilo_crash::preparar_hilo_actual();
+                })
                 .build()
                 .expect("Física: no se pudo crear el pool de hilos de rayon")
         };

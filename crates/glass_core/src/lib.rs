@@ -17,6 +17,10 @@ pub mod scenes;
 pub mod portal;
 pub mod probes;
 pub mod proceso;
+/// Garantía de pila del manejador de crash por hilo (ver
+/// glass_hilo_crash): reexportada para que los crates que ya
+/// dependen de glass_core no necesiten otra dependencia.
+pub use glass_hilo_crash as hilo_crash;
 pub mod scene;
 pub mod ui_mesh;
 pub mod particle_stats;
@@ -62,4 +66,29 @@ pub trait Subsystem {
     fn initialize(&mut self) -> Result<(), Box<dyn std::error::Error>>;
     fn update(&mut self, delta_time: f32) -> Result<(), Box<dyn std::error::Error>>;
     fn shutdown(&mut self) -> Result<(), Box<dyn std::error::Error>>;
+}
+
+/// Construye el pool global de rayon con la garantía de pila del
+/// manejador de crash puesta en cada hilo del pool al nacer
+/// (`start_handler`). El pool global lo usan los `par_iter` de
+/// transforms y partículas: sin esto sus hilos nacían con la
+/// altstack pequeña de std (8192 bytes) y un stack overflow en
+/// ellos podía perder el informe de crash. Debe llamarse antes
+/// del primer `par_iter` (glass_app lo hace en `logfile::iniciar`,
+/// lo primero de `main`); si el pool ya existía, rayon rechaza la
+/// construcción y se declara con warn, no se tapa.
+pub fn preparar_pool_global_rayon() {
+    match rayon::ThreadPoolBuilder::new()
+        .start_handler(|_| {
+            hilo_crash::preparar_hilo_actual();
+        })
+        .build_global()
+    {
+        Ok(()) => log::info!(
+            "Pool global de rayon construido con garantía de pila de crash por hilo"
+        ),
+        Err(e) => log::warn!(
+            "Pool global de rayon ya existía ({e}); sus hilos quedan sin garantía de pila de crash"
+        ),
+    }
 }

@@ -6,6 +6,7 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+glass_hilo_crash.workspace = true
 log.workspace = true
 kira.workspace = true
 crossbeam-queue.workspace = true
