@@ -333,8 +333,10 @@ namespace GlassEngine.Core.Scripts
             // Excepción en OnEnable a mitad de cola: ni el que
             // lanza ni los pendientes quedan en caché sin
             // inicializar; al re-resolver, todo nace completo.
-            string soJsonFalla = soJson.Replace("SondaSoHijo", "SondaSoFalla");
+            string soJsonFalla = soJson.Replace(
+                "\"name\":\"SondaSoHijo\"", "\"name\":\"SondaSoFalla\"");
             r.SoFalloNombreLen = soJsonFalla.Contains("SondaSoFalla") ? 100 : 200;
+            r.SoFalloNombreLen += avisos.Count;
             bool lanzo = false;
             try
             {
