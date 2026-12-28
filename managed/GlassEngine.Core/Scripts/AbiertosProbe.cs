@@ -171,6 +171,7 @@ namespace GlassEngine.Core.Scripts
             public int SoFalloNoCachea;
             public int SoFalloLanzo;
             public int SoFalloVistos;
+            public int SoFalloNombreLen;
         }
 
         private const string Ns = "GlassEngine.Core.Scripts";
@@ -353,6 +354,7 @@ namespace GlassEngine.Core.Scripts
                     as SondaSoContenedor;
                 r.SoFalloLanzo = lanzo ? 1 : 0;
                 r.SoFalloVistos = rehecho?.m_Hijo?.ParametrosVistos ?? -9;
+                r.SoFalloNombreLen = rehecho?.m_Hijo?.name.Length ?? -9;
                 r.SoFalloNoCachea = lanzo
                     && rehecho?.m_Hijo?.ParametrosVistos == 2 ? 1 : 0;
             }
