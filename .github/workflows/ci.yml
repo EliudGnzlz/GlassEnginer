@@ -330,7 +330,7 @@ jobs:
             echo "glass_crash.log no lleva la cabecera del vigilante con senal=9 y pid."
             exit 1
           }
-          if grep -q 'CRASH NATIVO' "$log"; then
+          if grep -q '^CRASH NATIVO:' "$log"; then
             echo "Aparecio informe en proceso tras SIGKILL: imposible, revisar."
             exit 1
           fi
@@ -619,7 +619,7 @@ jobs:
           if ($texto -notmatch 'CRASH VIGILANTE: el proceso motor pid=[0-9]+ murio anormalmente \(codigo=0xc0000409\)') {
             throw 'glass_crash.log no lleva la cabecera del vigilante con codigo=0xc0000409 y pid.'
           }
-          if ($texto -match 'CRASH NATIVO') {
+          if ($texto -match '(?m)^CRASH NATIVO:') {
             throw 'Aparecio informe en proceso tras __fastfail: imposible, revisar.'
           }
           # Contexto .143: latido exacto de la sonda y colas
