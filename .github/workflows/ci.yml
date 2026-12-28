@@ -293,6 +293,65 @@ jobs:
           fi
           echo "Sonda stack-overflow-hilo Linux OK: informe escrito desde la altstack del hilo secundario."
 
+      # Vigilante fuera de proceso (.141): SIGKILL no lo captura
+      # ningun manejador en proceso, igual que __fastfail en
+      # Windows. El hijo muere sin escribir; el padre vigilante
+      # debe dejar la cabecera CRASH VIGILANTE con senal y pid, y
+      # morir por la misma senal (137). Y la muerte limpia
+      # (GLASS_CRASH_TEST=limpio, exit 0) no debe escribir nada.
+      - name: Sonda vigilante de crash (Linux) y asserts
+        run: |
+          datos="$RUNNER_TEMP/glass-crash-vigilante-linux"
+          rm -rf "$datos"
+          mkdir -p "$datos"
+          set +e
+          GLASS_LAUNCHER_HOME="$datos" \
+          GLASS_CRASH_TEST='kill9' \
+            ./target/debug/glass_app
+          codigo=$?
+          set -e
+          echo "Codigo de salida de la sonda kill9: $codigo"
+          if [ "$codigo" -ne 137 ]; then
+            echo "El vigilante no murio por la misma senal SIGKILL (esperado 137)."
+            exit 1
+          fi
+          grep -q 'SONDA kill9' "$datos/glass.log" || {
+            echo "glass.log no confirma que la sonda kill9 corrio."
+            exit 1
+          }
+          log="$datos/glass_crash.log"
+          if [ ! -s "$log" ]; then
+            echo "Falta glass_crash.log: el vigilante no escribio tras la muerte sin informe."
+            exit 1
+          fi
+          echo "--- glass_crash.log vigilante ---"
+          cat "$log"
+          grep -Eq 'CRASH VIGILANTE: el proceso motor pid=[0-9]+ murio anormalmente \(senal=9\)' "$log" || {
+            echo "glass_crash.log no lleva la cabecera del vigilante con senal=9 y pid."
+            exit 1
+          }
+          if grep -q 'CRASH NATIVO' "$log"; then
+            echo "Aparecio informe en proceso tras SIGKILL: imposible, revisar."
+            exit 1
+          fi
+          echo "Sonda kill9 OK: cabecera del vigilante escrita, muerte 137."
+          datos="$RUNNER_TEMP/glass-crash-vigilante-limpio-linux"
+          rm -rf "$datos"
+          mkdir -p "$datos"
+          GLASS_LAUNCHER_HOME="$datos" \
+          GLASS_CRASH_TEST='limpio' \
+            ./target/debug/glass_app
+          grep -q 'SONDA limpio' "$datos/glass.log" || {
+            echo "glass.log no confirma que la sonda limpio corrio."
+            exit 1
+          }
+          if [ -e "$datos/glass_crash.log" ]; then
+            echo "El vigilante escribio tras una muerte limpia:"
+            cat "$datos/glass_crash.log"
+            exit 1
+          fi
+          echo "Sonda limpio OK: muerte limpia sin informe, como debe ser."
+
       - name: Tests del workspace
         # xvfb + lavapipe: los tests que tocan Vulkan corren headless con el
         # ICD de software de Mesa localizado en el paso anterior.
@@ -500,12 +559,14 @@ jobs:
           }
           Write-Host 'Sonda stack-overflow-hilo Windows OK: cabecera escrita desde el hilo secundario.'
 
-      # __fastfail medido, no de oidas: int 0x29 mata sin despachar
-      # a VEH ni al filtro UEF. Lo esperado y asertado es exit
-      # 0xC0000409 y NINGUN informe nuestro: es la evidencia de que
-      # en proceso no se puede, declarado en la .140. Si algun dia
-      # apareciera informe, este assert cae y la deuda se revisa.
-      - name: Sonda __fastfail (Windows) y asserts de lo no capturable
+      # __fastfail real a traves del vigilante (.141): int 0x29 mata
+      # al hijo sin despachar a VEH ni al filtro UEF (medido en la
+      # .140: exit 0xC0000409 y ningun informe en proceso). Ahora el
+      # padre vigilante, fuera de proceso como UnityCrashHandler,
+      # escribe la cabecera CRASH VIGILANTE con el codigo y muere
+      # con el mismo 0xC0000409. Sin cabecera, este paso cae. Y la
+      # muerte limpia (limpio, exit 0) no escribe nada.
+      - name: Sonda __fastfail con vigilante (Windows) y asserts
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -527,7 +588,28 @@ jobs:
             throw 'glass.log no confirma que la sonda fastfail corrio.'
           }
           $log = Join-Path $datos 'glass_crash.log'
-          if ((Test-Path $log) -and ((Get-Content $log -Raw) -match 'CRASH NATIVO')) {
-            throw 'Aparecio informe nuestro tras __fastfail: la deuda declarada ya no es cierta, revisar.'
+          if (-not (Test-Path $log)) { throw 'Falta glass_crash.log: el vigilante no escribio tras __fastfail.' }
+          $texto = Get-Content $log -Raw
+          Write-Host '--- glass_crash.log vigilante ---'
+          Write-Host $texto
+          if ($texto -notmatch 'CRASH VIGILANTE: el proceso motor pid=[0-9]+ murio anormalmente \(codigo=0xc0000409\)') {
+            throw 'glass_crash.log no lleva la cabecera del vigilante con codigo=0xc0000409 y pid.'
           }
-          Write-Host 'Sonda fastfail OK: muerte 0xC0000409 sin informe en proceso, como se declara.'
+          if ($texto -match 'CRASH NATIVO') {
+            throw 'Aparecio informe en proceso tras __fastfail: imposible, revisar.'
+          }
+          Write-Host 'Sonda fastfail OK: cabecera del vigilante escrita, muerte 0xC0000409 conservada.'
+          $datos = Join-Path $env:RUNNER_TEMP 'glass-crash-vigilante-limpio'
+          if (Test-Path $datos) { Remove-Item -Recurse -Force $datos }
+          New-Item -ItemType Directory -Force -Path $datos | Out-Null
+          $env:GLASS_LAUNCHER_HOME = $datos
+          $env:GLASS_CRASH_TEST = 'limpio'
+          $proc = Start-Process -FilePath 'target/release/glass_app.exe' -Wait -PassThru -NoNewWindow
+          Write-Host "Codigo de salida de la sonda limpio: $($proc.ExitCode)"
+          if ($proc.ExitCode -ne 0) {
+            throw "La sonda limpio no salio con 0 (llego $($proc.ExitCode))."
+          }
+          if (Test-Path (Join-Path $datos 'glass_crash.log')) {
+            throw 'El vigilante escribio tras una muerte limpia.'
+          }
+          Write-Host 'Sonda limpio OK: muerte limpia sin informe, como debe ser.'

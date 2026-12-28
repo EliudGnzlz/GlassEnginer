@@ -66,6 +66,7 @@ mod luces_objeto;
 mod ibl;
 mod mouse_input;
 mod logfile;
+mod vigilante;
 #[cfg(feature = "editor")]
 mod proyecto_lock;
 mod project_scripts;
@@ -22180,6 +22181,14 @@ fn recursion_sonda_crash(profundidad: u64) -> u64 {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Vigilante fuera de proceso (.141, mecanismo UnityCrashHandler
+    // adaptado): el padre relanza este binario como hijo y espera; si
+    // el hijo muere anormal sin informe fresco (caso __fastfail), el
+    // padre escribe la cabecera en glass_crash.log y muere con el
+    // mismo código/señal. En el hijo devuelve false y sigue el motor.
+    if vigilante::vigilar(&logfile::ruta_crash()) {
+        return Ok(());
+    }
     let ruta_log = logfile::iniciar();
     log::info!("Registro de la sesión en {}", ruta_log.display());
 
@@ -22277,6 +22286,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // FAST_FAIL_FATAL_APP_EXIT = 7.
             std::arch::asm!("int 0x29", in("rcx") 7u64, options(noreturn));
         }
+    }
+
+    // Sonda muerte limpia (vigilante .141): exit 0 nada más
+    // arrancar; el vigilante NO debe escribir nada en
+    // glass_crash.log. Discriminante contra un vigilante que
+    // escribiera siempre.
+    #[cfg(debug_assertions)]
+    if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("limpio") {
+        log::info!("SONDA limpio: salida limpia ahora");
+        std::process::exit(0);
+    }
+
+    // Sonda muerte sin informe en proceso (Unix, vigilante .141):
+    // SIGKILL no lo captura ningún manejador, igual que __fastfail
+    // en Windows. El hijo muere sin escribir; el vigilante debe
+    // dejar la cabecera CRASH VIGILANTE y morir por la misma señal
+    // (exit 137).
+    #[cfg(all(debug_assertions, unix))]
+    if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("kill9") {
+        log::info!("SONDA kill9: SIGKILL a uno mismo ahora");
+        unsafe { libc::raise(libc::SIGKILL) };
+        std::process::exit(4);
     }
 
     // Sonda stack-overflow-post-coreclr: misma inicialización real
