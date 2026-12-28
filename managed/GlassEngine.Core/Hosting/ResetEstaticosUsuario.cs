@@ -788,7 +788,9 @@ internal static class ResetEstaticosUsuario
                 "Clear", BindingFlags.Instance | BindingFlags.Public,
                 null, Type.EmptyTypes, null);
             MethodInfo? agregar = MetodoAgregar(tipo);
-            if (actual is ICollection coleccion && coleccion.IsReadOnly)
+            // ICollection no genérica no expone IsReadOnly:
+            // ICollection<T>.IsReadOnly por reflexión.
+            if (tipo.GetProperty("IsReadOnly")?.GetValue(actual) is true)
             {
                 FallosClon++;
                 return;
