@@ -173,9 +173,8 @@ namespace UnityEngine;
         /// Prioridad ante decisiones de capas en conflicto entre los
         /// dos colliders del par (Unity): si ambos usan override y
         /// discrepan, manda la prioridad mayor; a igual prioridad no
-        /// hay contacto. Conectada al filtro nativo por par (índice 0:
-        /// la fachada no distingue colliders de una misma entidad,
-        /// como en sharedMaterial). Sin cuerpo nativo manda el valor
+        /// hay contacto. Conectada al filtro nativo por par (aplica a todos
+        /// los colliders nativos de la entidad). Sin cuerpo nativo manda el valor
         /// local.
         /// </summary>
         public int layerOverridePriority
@@ -190,8 +189,12 @@ namespace UnityEngine;
             set
             {
                 _layerOverridePriority = value;
-                GlassEngine.Core.RuntimeBridge.ColliderSetLayerOverridePriority(
-                    EntityId, 0, value);
+                // La fachada es por entidad: aplica a todos sus
+                // colliders nativos, no solo al índice 0.
+                for (uint i = 0; i < 64; i++)
+                    if (!GlassEngine.Core.RuntimeBridge.ColliderSetLayerOverridePriority(
+                            EntityId, i, value))
+                        break;
             }
         }
 
@@ -199,8 +202,8 @@ namespace UnityEngine;
         /// Capas ADICIONALES a la matriz de colisión que este
         /// collider puede contactar (Unity). Defecto 0 = sin
         /// override, manda la matriz; no es una lista blanca.
-        /// Conectada al filtro nativo por par (índice 0, ver
-        /// layerOverridePriority). Sin cuerpo nativo manda el local.
+        /// Conectada al filtro nativo por par, todos los
+        /// colliders de la entidad. Sin cuerpo nativo manda el local.
         /// </summary>
         public LayerMask includeLayers
         {
@@ -213,15 +216,18 @@ namespace UnityEngine;
             set
             {
                 _includeLayers = value.value;
-                GlassEngine.Core.RuntimeBridge.ColliderSetIncludeLayers(
-                    EntityId, 0, (uint)value.value);
+                for (uint i = 0; i < 64; i++)
+                    if (!GlassEngine.Core.RuntimeBridge.ColliderSetIncludeLayers(
+                            EntityId, i, (uint)value.value))
+                        break;
             }
         }
 
         /// <summary>
         /// Capas que este collider no contacta aunque la matriz o el
         /// include las permitan (excluir manda sobre incluir).
-        /// Defecto 0. Conectada al filtro nativo por par (índice 0).
+        /// Defecto 0. Conectada al filtro nativo por par, todos los
+        /// colliders de la entidad.
         /// </summary>
         public LayerMask excludeLayers
         {
@@ -234,8 +240,10 @@ namespace UnityEngine;
             set
             {
                 _excludeLayers = value.value;
-                GlassEngine.Core.RuntimeBridge.ColliderSetExcludeLayers(
-                    EntityId, 0, (uint)value.value);
+                for (uint i = 0; i < 64; i++)
+                    if (!GlassEngine.Core.RuntimeBridge.ColliderSetExcludeLayers(
+                            EntityId, i, (uint)value.value))
+                        break;
             }
         }
 

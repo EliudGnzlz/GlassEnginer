@@ -122,15 +122,31 @@ fn desempaquetar_override(user_data: u128) -> LayerOverride {
     }
 }
 
-/// Capa de un collider desde su membership (un solo bit en la vía
-/// autorada). Membership múltiple o vacía (ragdoll, cápsula del CC)
-/// no tiene capa Unity: `None` y el par no se filtra por capas.
-fn capa_de_membership(memberships: u32) -> Option<u32> {
-    if memberships.is_power_of_two() {
-        Some(memberships.trailing_zeros())
-    } else {
-        None
+/// Contacto entre memberships (posiblemente múltiples, ragdoll/CC):
+/// hay contacto si algún par de capas lo permite según matriz y
+/// overrides. Membership vacía no contacta por capas. Nunca bypass:
+/// la matriz y los overrides se aplican por todos los bits.
+pub fn memberships_pueden_contactar(
+    memberships_a: u32,
+    override_a: LayerOverride,
+    memberships_b: u32,
+    override_b: LayerOverride,
+    matriz_ignorada: &[u32; 32],
+) -> bool {
+    let mut a = memberships_a;
+    while a != 0 {
+        let capa_a = a.trailing_zeros();
+        a &= a - 1;
+        let mut b = memberships_b;
+        while b != 0 {
+            let capa_b = b.trailing_zeros();
+            b &= b - 1;
+            if capas_pueden_contactar(capa_a, override_a, capa_b, override_b, matriz_ignorada) {
+                return true;
+            }
+        }
     }
+    false
 }
 
 /// Hook de Rapier que aplica la decisión de capas de Unity por par
@@ -153,16 +169,10 @@ impl HookCapasUnity {
         ) else {
             return true;
         };
-        let (Some(capa1), Some(capa2)) = (
-            capa_de_membership(c1.collision_groups().memberships.bits()),
-            capa_de_membership(c2.collision_groups().memberships.bits()),
-        ) else {
-            return true;
-        };
-        capas_pueden_contactar(
-            capa1,
+        memberships_pueden_contactar(
+            c1.collision_groups().memberships.bits(),
             desempaquetar_override(c1.user_data),
-            capa2,
+            c2.collision_groups().memberships.bits(),
             desempaquetar_override(c2.user_data),
             &self.matriz_ignorada,
         )
@@ -3474,10 +3484,8 @@ pub fn registrar_slots_colliders(
             .collider_set
             .iter()
             .filter(|(_, c)| {
-                matches!(
-                    capa_de_membership(c.collision_groups().memberships.bits()),
-                    Some(capa) if capa == a || capa == b
-                )
+                let m = c.collision_groups().memberships.bits();
+                m & ((1u32 << a) | (1u32 << b)) != 0
             })
             .map(|(ch, _)| ch)
             .collect();

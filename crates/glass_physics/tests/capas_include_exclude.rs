@@ -541,3 +541,21 @@ fn include_runtime_con_solape_quieto_registra_par_y_enter() {
         m.enters, m.exits, m.pares
     );
 }
+
+#[test]
+fn membership_multiple_no_salta_matriz_ni_overrides() {
+    use glass_physics::world::{memberships_pueden_contactar, LayerOverride};
+    let mut matriz = [0u32; 32];
+    matriz[1] = 1 << 2;
+    matriz[2] = 1 << 1;
+    matriz[3] = 1 << 2;
+    matriz[2] |= 1 << 3;
+    let sin = LayerOverride::default();
+    // Multi-bit (1|3) contra capa 2: matriz deniega ambos -> sin contacto.
+    assert!(!memberships_pueden_contactar(0b1010, sin, 0b0100, sin, &matriz));
+    // Include de capa 2 levanta uno de los pares -> contacto.
+    let inc = LayerOverride { include: 1 << 2, exclude: 0, priority: 0 };
+    assert!(memberships_pueden_contactar(0b1010, inc, 0b0100, sin, &matriz));
+    // Membership vacía nunca contacta por capas.
+    assert!(!memberships_pueden_contactar(0, inc, 0b0100, sin, &matriz));
+}
