@@ -4405,8 +4405,14 @@ fn reconcile_spawned_scripts(
 /// clonado y la instanciación de prefabs por código.
 fn scripts_de_subarbol(state: &SceneState, root_id: u64) -> Vec<(u64, String)> {
     let mut scripts = Vec::new();
+    // Cada entidad una vez: hijo repetido o ciclo corrupto no debe
+    // encolar el mismo script dos veces ni colgar la reconciliación.
+    let mut visitados = std::collections::HashSet::new();
     let mut stack = vec![root_id];
     while let Some(id) = stack.pop() {
+        if !visitados.insert(id) {
+            continue;
+        }
         let Some(ent) = state.get_entity(id) else {
             continue;
         };
@@ -5123,8 +5129,13 @@ struct GlassEngineApp {
     /// reconciliación del frame siguiente; en la primera aplicación el
     /// componente aún no existe y el campo quedaría en null (Unity lo
     /// resuelve al asset). La reaplicación, con los scripts del prefab
-    /// ya vivos y antes de que corra ningún Awake de usuario, deja el
-    /// campo resuelto.
+    /// ya vivos, deja el campo resuelto. La reaplicación NO vuelca
+    /// el sobre entero otra vez: el huésped solo rellena referencias
+    /// que siguen a null (en Unity la deserialización es una sola
+    /// vez), porque un objeto inactivo de pool puede haber corrido
+    /// código de usuario (Initialise) antes de su Awake diferido y
+    /// pisarle la identidad fijada reentraba hasta agotar la pila
+    /// (DemoFacility .142).
     sobres_reaplicar: Vec<(i32, String)>,
     pub is_standalone: bool,
     is_headless_test: bool,
@@ -14559,8 +14570,8 @@ let resueltos = if body.has_collider {
             }
             // Reaplicación única de sobres (ver `sobres_reaplicar`):
             // con los scripts de los prefabs materializados ya vivos,
-            // las referencias a sus componentes resuelven antes del
-            // primer Awake/OnEnable de usuario.
+            // las referencias a sus componentes resuelven rellenando
+            // solo las que siguen a null, sin pisar estado vivo.
             for (handle, sobre) in &sobres_previos {
                 let _ = self.script_host.apply_script_data(*handle, sobre);
             }

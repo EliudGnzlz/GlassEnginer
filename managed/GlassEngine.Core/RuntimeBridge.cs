@@ -8272,6 +8272,131 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
     }
 
+    // Ids falsos únicos por llamada de SerializedObjectProbe: el
+    // lector de búfer Rust llama dos veces y cada pasada debe nacer
+    // con wrappers nuevos, sin chocar con la anterior.
+    private static ulong s_sondaSerializadoSeq;
+
+    /// <summary>
+    /// Sonda E2E del frente DemoFacility .142 (objeto serializado
+    /// spawneado en Play): un huésped inactivo recibe su sobre
+    /// autorado, corre Initialise manual antes del Awake diferido
+    /// (fija su clave de instancia), la reconciliación reaplica el
+    /// sobre y Initialise corre otra vez. La clave debe seguir
+    /// siendo la de instancia, sin errores ni recursión, y el
+    /// estado runtime no debe revertirse; solo la referencia
+    /// anidada que seguía a null se rellena. Segunda parte:
+    /// jerarquía padre/hijo con Initialise recursiva y rechazo de
+    /// ciclo en SetParent. Todo medido, ningún true escrito.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "SerializedObjectProbe")]
+    public static int SerializedObjectProbe(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            const int claveAutorada = 435799268;
+            // Primer sobre: la referencia anidada aún no resuelve
+            // (texto null); la reaplicación la trae resuelta.
+            string sobre1 =
+                "{\"v\":1,\"name\":\"SondaSerializado\",\"tag\":\"Untagged\",\"active\":false," +
+                "\"fields\":{\"claveSerializacion\":" + claveAutorada +
+                ",\"contadorRuntime\":7,\"datos\":{\"valor\":3,\"texto\":null}}}";
+            string sobre2 =
+                "{\"v\":1,\"name\":\"SondaSerializado\",\"tag\":\"Untagged\",\"active\":false," +
+                "\"fields\":{\"claveSerializacion\":" + claveAutorada +
+                ",\"contadorRuntime\":7,\"datos\":{\"valor\":3,\"texto\":\"relleno\"}}}";
+            byte[] sobreBytes = System.Text.Encoding.UTF8.GetBytes(sobre1);
+            byte[] sobre2Bytes = System.Text.Encoding.UTF8.GetBytes(sobre2);
+
+            // Parte A: sobre -> Initialise -> reaplicación -> Initialise.
+            GlassEngine.Core.Scripts.SondaObjetoSerializado.ReiniciarContadores();
+            ulong entidadSonda = 910000 + (++s_sondaSerializadoSeq);
+            var host = new GlassEngine.Core.Hosting.MonoBehaviourHost(
+                typeof(GlassEngine.Core.Scripts.SondaObjetoSerializado));
+            host.EntityId = entidadSonda;
+            host.Awake();
+            var sonda = (GlassEngine.Core.Scripts.SondaObjetoSerializado)host.Wrapped;
+            int aplicar1 = host.ApplyScriptData(sobreBytes);
+            int claveTrasSobre = sonda.claveSerializacion;
+            sonda.Initialise();
+            int claveTrasInitialise = sonda.claveSerializacion;
+            int aplicar2 = host.ApplyScriptData(sobre2Bytes);
+            int claveTrasReaplicar = sonda.claveSerializacion;
+            sonda.Initialise();
+            int claveFinal = sonda.claveSerializacion;
+            int erroresA = GlassEngine.Core.Scripts.SondaObjetoSerializado.ErroresClave;
+            int llamadasA = GlassEngine.Core.Scripts.SondaObjetoSerializado.LlamadasInitialise;
+            int profundidadA = GlassEngine.Core.Scripts.SondaObjetoSerializado.ProfundidadMaxima;
+            int contadorFinal = sonda.contadorRuntime;
+            int datosValor = sonda.datos.valor;
+            string? datosTexto = sonda.datos.texto;
+            host.OnDestroy();
+            UnityEngine.Object.Destroy(sonda.gameObject);
+
+            // Parte B: jerarquía recursiva + ciclo rechazado.
+            GlassEngine.Core.Scripts.SondaObjetoSerializado.ReiniciarContadores();
+            var raiz = new UnityEngine.GameObject("SondaSerializadoRaiz");
+            var hijo = new UnityEngine.GameObject("SondaSerializadoHijo");
+            hijo.transform.SetParent(raiz.transform, false);
+            var compRaiz = raiz.AddComponent<GlassEngine.Core.Scripts.SondaObjetoSerializado>();
+            var compHijo = hijo.AddComponent<GlassEngine.Core.Scripts.SondaObjetoSerializado>();
+            compRaiz.claveSerializacion = claveAutorada;
+            compHijo.claveSerializacion = claveAutorada + 1;
+            compRaiz.Initialise();
+            compRaiz.Initialise();
+            compHijo.Initialise();
+            int erroresB = GlassEngine.Core.Scripts.SondaObjetoSerializado.ErroresClave;
+            int llamadasB = GlassEngine.Core.Scripts.SondaObjetoSerializado.LlamadasInitialise;
+            int profundidadB = GlassEngine.Core.Scripts.SondaObjetoSerializado.ProfundidadMaxima;
+            bool clavesEstablesB =
+                compRaiz.claveSerializacion == compRaiz.ClaveInstancia
+                && compHijo.claveSerializacion == compHijo.ClaveInstancia
+                && compRaiz.claveSerializacion != compHijo.claveSerializacion;
+            bool padreCoherente =
+                ReferenceEquals(hijo.transform.parent, raiz.transform)
+                || (hijo.transform.parent is not null
+                    && hijo.transform.parent.EntityId != 0
+                    && hijo.transform.parent.EntityId == raiz.EntityId);
+            int hijosRaiz = raiz.transform.childCount;
+            // Ciclo: la raíz no puede ser hija de su propio hijo.
+            raiz.transform.SetParent(hijo.transform, false);
+            bool cicloRechazado = raiz.transform.parent is null;
+            UnityEngine.Object.Destroy(raiz);
+            UnityEngine.Object.Destroy(hijo);
+
+            string json = System.Text.Json.JsonSerializer.Serialize(
+                new System.Collections.Generic.Dictionary<string, object?>
+                {
+                    ["aplicar1"] = aplicar1,
+                    ["aplicar2"] = aplicar2,
+                    ["clave_tras_sobre"] = claveTrasSobre,
+                    ["clave_tras_initialise"] = claveTrasInitialise,
+                    ["clave_tras_reaplicar"] = claveTrasReaplicar,
+                    ["clave_final"] = claveFinal,
+                    ["clave_autorada"] = claveAutorada,
+                    ["errores_clave_sobre"] = erroresA,
+                    ["llamadas_initialise_sobre"] = llamadasA,
+                    ["profundidad_sobre"] = profundidadA,
+                    ["contador_final"] = contadorFinal,
+                    ["datos_valor"] = datosValor,
+                    ["datos_texto"] = datosTexto,
+                    ["errores_clave_jerarquia"] = erroresB,
+                    ["llamadas_initialise_jerarquia"] = llamadasB,
+                    ["profundidad_jerarquia"] = profundidadB,
+                    ["claves_estables_jerarquia"] = clavesEstablesB ? 1 : 0,
+                    ["padre_coherente"] = padreCoherente ? 1 : 0,
+                    ["hijos_raiz"] = hijosRaiz,
+                    ["ciclo_rechazado"] = cicloRechazado ? 1 : 0,
+                });
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"SerializedObjectProbe falló: {ex.Message}");
+            return -3;
+        }
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "UpdateScriptInstance")]
     public static void UpdateScriptInstance(int handle, float deltaTime)
     {

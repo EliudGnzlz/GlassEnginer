@@ -964,6 +964,10 @@ type ResetUserStaticsFn = unsafe extern "system" fn() -> i32;
 /// DomainReloadProbe(búfer, capacidad) -> i32: JSON de la sonda
 /// E2E de domain reload (contador/handlers medidos Play->reset->Play).
 type DomainReloadProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
+/// SerializedObjectProbe(búfer, capacidad) -> i32: JSON de la sonda
+/// E2E de objeto serializado (sobre reaplicado sin pisar la clave de
+/// instancia fijada por Initialise; jerarquía recursiva sin ciclo).
+type SerializedObjectProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// Init dedicado del lote de transforms (patrón de la casa: Init
 /// nuevo y separado; nunca se toca un Init existente). Recibe los
 /// dos punteros que C# usará para pedir y devolver el lote completo
@@ -1080,6 +1084,8 @@ pub struct ScriptHost {
     reset_user_statics_fn: Option<ResetUserStaticsFn>,
     /// Opcional (frente 3): sonda E2E de domain reload.
     domain_reload_probe_fn: Option<DomainReloadProbeFn>,
+    /// Opcional (frente DemoFacility .142): sonda de objeto serializado.
+    serialized_object_probe_fn: Option<SerializedObjectProbeFn>,
     active_instances: HashMap<i32, InstanceKey>, // handle -> identidad completa
 }
 
@@ -1189,6 +1195,7 @@ impl ScriptHost {
             run_runtime_init_hooks_fn: None,
             reset_user_statics_fn: None,
             domain_reload_probe_fn: None,
+            serialized_object_probe_fn: None,
             active_instances: HashMap::new(),
         }
     }
@@ -2925,6 +2932,13 @@ impl ScriptHost {
             )
             .ok()
             .map(|f| *f);
+        self.serialized_object_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<SerializedObjectProbeFn>(
+                bridge_type,
+                pdcstr!("SerializedObjectProbe"),
+            )
+            .ok()
+            .map(|f| *f);
         self.create_instance_fn = Some(*create_fn);
         self.update_instance_fn = Some(*update_fn);
         self.destroy_instance_fn = Some(*destroy_fn);
@@ -3155,6 +3169,15 @@ impl ScriptHost {
     /// export (fachada antigua).
     pub fn domain_reload_probe(&mut self) -> Option<String> {
         let f = self.domain_reload_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
+    }
+
+    /// JSON de la sonda E2E de objeto serializado (clave de
+    /// instancia estable tras reaplicar el sobre, Initialise
+    /// recursiva sin errores, ciclo de jerarquía rechazado).
+    /// `None` sin export (fachada antigua).
+    pub fn serialized_object_probe(&mut self) -> Option<String> {
+        let f = self.serialized_object_probe_fn?;
         leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 
@@ -4160,6 +4183,7 @@ mod tests_generacion_instancias {
         let mut host = ScriptHost::new();
         assert_eq!(host.reset_user_statics(), None);
         assert_eq!(host.domain_reload_probe(), None);
+        assert_eq!(host.serialized_object_probe(), None);
         // Con export: una llamada y el conteo de campos de la fachada.
         host.reset_user_statics_fn = Some(fake_reset_user_statics);
         let antes = RESET_ESTATICOS_LLAMADAS.load(Ordering::SeqCst);
