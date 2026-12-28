@@ -10,10 +10,10 @@
 //! registro de la sesión, para que una caída de campo deje archivo, línea
 //! y rastro completos en un archivo dedicado fácil de pedir al usuario.
 
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Tamaño a partir del cual el registro se rota a `glass.log.old`.
@@ -366,7 +366,10 @@ extern "C" fn manejador_crash(
         // Guarda anti-deadlock del unwinder (no async-signal-safe).
         libc::signal(libc::SIGALRM, libc::SIG_DFL);
         libc::alarm(5);
-        let mut marcos: [*mut libc::c_void; 64] = [std::ptr::null_mut(); 64];
+        // 32 marcos: en un hilo ajeno la altstack puede ser la
+        // pequeña de std (~SIGSTKSZ) y el frame del manejador debe
+        // caber; la cabecera ya está en disco antes de esto.
+        let mut marcos: [*mut libc::c_void; 32] = [std::ptr::null_mut(); 32];
         let total = libc::backtrace(marcos.as_mut_ptr(), marcos.len() as i32);
         if total > 0 {
             if fd_crash >= 0 {
@@ -419,7 +422,11 @@ fn hexadecimal(mut valor: usize) -> EnteroTexto {
     loop {
         i -= 1;
         let resto = (valor & 0xf) as u8;
-        digitos[i] = if resto < 10 { b'0' + resto } else { b'a' + resto - 10 };
+        digitos[i] = if resto < 10 {
+            b'0' + resto
+        } else {
+            b'a' + resto - 10
+        };
         valor >>= 4;
         if valor == 0 {
             break;
@@ -441,6 +448,56 @@ impl EnteroTexto {
     }
 }
 
+/// Tamaño de la pila alternativa del manejador de crash. 1 MiB,
+/// el mismo que ScriptHost exige para el handler SIGSEGV de
+/// CoreCLR (`instalar_altstack_amplia`): al verla ya instalada con
+/// este tamaño, el host la conserva y ambos manejadores comparten
+/// pila alternativa amplia.
+#[cfg(any(unix, test))]
+const TAM_ALTSTACK_CRASH: usize = 1024 * 1024;
+
+/// Instala una altstack amplia en el hilo principal para que el
+/// manejador de crash pueda escribir `glass_crash.log` aunque la
+/// pila normal esté agotada (stack overflow genuino: sin altstack
+/// el manejador faulta al entrar y no queda informe). La altstack
+/// heredada del guard de Rust es pequeña (~SIGSTKSZ) y el
+/// manejador faultaba al entrar en ella (SEGV_ACCERR medido con
+/// strace en la .135), así que se sustituye por una propia de
+/// 1 MiB con fuga deliberada: debe vivir todo el proceso. Si ya
+/// hay una altstack de ese tamaño o mayor, se conserva. Es por
+/// hilo: cubre el hilo principal (donde corre Play); en hilos
+/// ajenos la altstack es la de std y la cabecera, escrita antes
+/// del backtrace, es lo garantizado.
+#[cfg(unix)]
+fn instalar_altstack_crash() {
+    unsafe {
+        let mut actual: libc::stack_t = std::mem::zeroed();
+        if libc::sigaltstack(std::ptr::null(), &mut actual) == 0
+            && actual.ss_flags & libc::SS_DISABLE == 0
+            && actual.ss_size >= TAM_ALTSTACK_CRASH
+        {
+            return;
+        }
+        let layout = std::alloc::Layout::from_size_align(TAM_ALTSTACK_CRASH, 16)
+            .expect("layout de altstack válido");
+        let mem = std::alloc::alloc(layout);
+        if mem.is_null() {
+            log::warn!(
+                "Sin memoria para la altstack de crash; un stack overflow puede no dejar informe"
+            );
+            return;
+        }
+        let ss = libc::stack_t {
+            ss_sp: mem as *mut libc::c_void,
+            ss_flags: 0,
+            ss_size: TAM_ALTSTACK_CRASH,
+        };
+        if libc::sigaltstack(&ss, std::ptr::null_mut()) != 0 {
+            log::warn!("sigaltstack de crash falló; un stack overflow puede no dejar informe");
+        }
+    }
+}
+
 /// Instala el manejador de crash nativo. Idempotente en la práctica:
 /// `iniciar` corre una vez por proceso.
 #[cfg(unix)]
@@ -448,21 +505,26 @@ fn instalar_manejador_crash(ruta_crash: &Path) {
     if let Ok(c) = std::ffi::CString::new(ruta_crash.as_os_str().as_encoded_bytes()) {
         let _ = RUTA_CRASH_C.set(c);
     }
+    instalar_altstack_crash();
     unsafe {
-        for senal in [libc::SIGSEGV, libc::SIGABRT, libc::SIGBUS, libc::SIGFPE, libc::SIGILL] {
+        for senal in [
+            libc::SIGSEGV,
+            libc::SIGABRT,
+            libc::SIGBUS,
+            libc::SIGFPE,
+            libc::SIGILL,
+        ] {
             let mut accion: libc::sigaction = std::mem::zeroed();
             accion.sa_sigaction = manejador_crash as *const () as usize;
-            // Sin SA_ONSTACK: la altstack que hereda el hilo
-            // principal es la del guard de Rust (pequeña, con página
-            // de guarda) y el manejador faultaba al entrar en ella
-            // (SEGV_ACCERR medido con strace, sonda GLASS_CRASH_TEST).
-            // En la pila normal el informe cabe de sobra; un overflow
-            // de pila genuino queda para el guard de Rust/CoreCLR.
+            // SA_ONSTACK sobre la altstack propia de 1 MiB (ver
+            // instalar_altstack_crash): sin ella un stack overflow
+            // genuino no dejaba informe porque el manejador no
+            // tenía pila donde correr.
             // SA_NODEFER: sin él la señal queda bloqueada dentro del
             // manejador, el raise tras SIG_DFL no entrega y el
             // proceso sale con _exit(128+N) sin core ni WIFSIGNALED
             // (medido: returncode 139, no -11).
-            accion.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER;
+            accion.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER | libc::SA_ONSTACK;
             libc::sigemptyset(&mut accion.sa_mask);
             if libc::sigaction(senal, &accion, std::ptr::null_mut()) != 0 {
                 log::warn!("sigaction({}) de crash falló", nombre_senal(senal));
@@ -630,37 +692,45 @@ unsafe extern "system" fn filtro_crash_windows(
 
         // Minidump junto al log: datos, handles e hilos, sin memoria
         // completa (el volcado entero puede pesar GB y tardar).
+        // En STACK_OVERFLOW se omite a propósito: dbghelp necesita
+        // pila y la del hilo está agotada; intentarlo puede tumbar
+        // el propio filtro antes de cerrar el informe. Lo
+        // garantizado en overflow es la cabecera ya escrita y la
+        // muerte con 0xC00000FD; el log lo declara.
+        let es_overflow = codigo == 0xC000_00FD;
         let mut volcado_ok = false;
-        if let Some(ruta) = RUTA_DMP_W.get() {
-            let archivo = CreateFileW(
-                ruta.as_ptr(),
-                GENERIC_WRITE,
-                FILE_SHARE_READ,
-                std::ptr::null(),
-                CREATE_ALWAYS,
-                FILE_ATTRIBUTE_NORMAL,
-                std::ptr::null_mut(),
-            );
-            if archivo != INVALID_HANDLE_VALUE {
-                let excepcion = MINIDUMP_EXCEPTION_INFORMATION {
-                    ThreadId: tid,
-                    ExceptionPointers: info as *mut _,
-                    ClientPointers: 0,
-                };
-                volcado_ok = MiniDumpWriteDump(
-                    GetCurrentProcess(),
-                    pid,
-                    archivo,
-                    MiniDumpWithDataSegs | MiniDumpWithHandleData | MiniDumpWithThreadInfo,
-                    if info.is_null() {
-                        std::ptr::null()
-                    } else {
-                        &excepcion
-                    },
+        if !es_overflow {
+            if let Some(ruta) = RUTA_DMP_W.get() {
+                let archivo = CreateFileW(
+                    ruta.as_ptr(),
+                    GENERIC_WRITE,
+                    FILE_SHARE_READ,
                     std::ptr::null(),
-                    std::ptr::null(),
-                ) != 0;
-                CloseHandle(archivo);
+                    CREATE_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL,
+                    std::ptr::null_mut(),
+                );
+                if archivo != INVALID_HANDLE_VALUE {
+                    let excepcion = MINIDUMP_EXCEPTION_INFORMATION {
+                        ThreadId: tid,
+                        ExceptionPointers: info as *mut _,
+                        ClientPointers: 0,
+                    };
+                    volcado_ok = MiniDumpWriteDump(
+                        GetCurrentProcess(),
+                        pid,
+                        archivo,
+                        MiniDumpWithDataSegs | MiniDumpWithHandleData | MiniDumpWithThreadInfo,
+                        if info.is_null() {
+                            std::ptr::null()
+                        } else {
+                            &excepcion
+                        },
+                        std::ptr::null(),
+                        std::ptr::null(),
+                    ) != 0;
+                    CloseHandle(archivo);
+                }
             }
         }
         // Resultado del volcado, también en el log: si dbghelp falló,
@@ -676,7 +746,9 @@ unsafe extern "system" fn filtro_crash_windows(
                 std::ptr::null_mut(),
             );
             if archivo != INVALID_HANDLE_VALUE {
-                let linea: &[u8] = if volcado_ok {
+                let linea: &[u8] = if es_overflow {
+                    b"Minidump omitido: STACK_OVERFLOW, pila agotada.\n\n"
+                } else if volcado_ok {
                     b"Minidump escrito.\n\n"
                 } else {
                     b"Minidump FALLO al escribirse.\n\n"
@@ -728,6 +800,14 @@ fn instalar_manejador_crash(ruta_crash: &Path) {
     let _ = RUTA_CRASH_W.set(ancha(ruta_crash));
     let _ = RUTA_DMP_W.set(ancha(&ruta_crash.with_file_name("glass_crash.dmp")));
     unsafe {
+        // Reserva de pila para el manejador de excepciones del hilo
+        // principal: sin ella, un STACK_OVERFLOW puede no dejar ni
+        // la cabecera porque el filtro corre sobre la pila agotada.
+        // 64 KiB sobran para cabecera + WriteFile (el minidump se
+        // omite en overflow, ver filtro). Por hilo, como la
+        // altstack Unix: cubre el hilo principal.
+        let mut garantia: u32 = 64 * 1024;
+        windows_sys::Win32::System::Threading::SetThreadStackGuarantee(&mut garantia);
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         let anterior = SetUnhandledExceptionFilter(Some(filtro_crash_windows));
         if let Some(filtro) = anterior {
@@ -796,7 +876,8 @@ mod tests {
     #[test]
     fn cabecera_crash_lleva_senal_direccion_y_hilo() {
         let cabecera = cabecera_crash(11, 1, 0xdead, 42, 43);
-        assert!(cabecera.starts_with("CRASH NATIVO: SIGSEGV (11) si_code=1 si_addr=0xdead pid=42 tid=43\n"));
+        assert!(cabecera
+            .starts_with("CRASH NATIVO: SIGSEGV (11) si_code=1 si_addr=0xdead pid=42 tid=43\n"));
         assert!(cabecera.contains("Backtrace nativo:\n"));
         assert_eq!(nombre_senal(6), "SIGABRT");
         assert_eq!(nombre_senal(99), "SIG?");
@@ -813,6 +894,15 @@ mod tests {
         assert_eq!(nombre_excepcion_windows(0x1234), "EXCEPCION_?");
     }
 
+    #[test]
+    fn altstack_crash_amplia_como_la_de_coreclr() {
+        // 1 MiB: el tamaño que ScriptHost exige para CoreCLR; si
+        // baja, el host la sustituiría y el manejador de crash
+        // perdería la pila donde escribir en stack overflow.
+        assert_eq!(TAM_ALTSTACK_CRASH, 1024 * 1024);
+        assert!(TAM_ALTSTACK_CRASH >= 64 * 1024);
+    }
+
     #[cfg(any(unix, windows))]
     #[test]
     fn entero_y_hexadecimal_sin_asignar() {
@@ -824,17 +914,19 @@ mod tests {
 
     #[test]
     fn escribir_informe_deja_el_informe_en_ambos_archivos() {
-        let carpeta = std::env::temp_dir().join(format!(
-            "glass_logfile_test_{}",
-            std::process::id()
-        ));
+        let carpeta =
+            std::env::temp_dir().join(format!("glass_logfile_test_{}", std::process::id()));
         let _ = fs::create_dir_all(&carpeta);
         let ruta_log = carpeta.join("glass.log");
         let ruta_crash = carpeta.join("glass_crash.log");
         let _ = fs::remove_file(&ruta_log);
         let _ = fs::remove_file(&ruta_crash);
 
-        escribir_informe(&ruta_log, &ruta_crash, "PANIC: boom\nHilo: main\nBacktrace:\n  0: x");
+        escribir_informe(
+            &ruta_log,
+            &ruta_crash,
+            "PANIC: boom\nHilo: main\nBacktrace:\n  0: x",
+        );
         escribir_informe(&ruta_log, &ruta_crash, "PANIC: otro");
 
         let log = fs::read_to_string(&ruta_log).unwrap();

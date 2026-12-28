@@ -129,6 +129,60 @@ jobs:
           fi
           echo "Sonda post-CoreCLR Linux OK: el manejador sobrevive a CoreCLR."
 
+      # Stack overflow genuino tras CoreCLR: recursión nativa real
+      # con la pila agotada. Sin altstack propia (SA_ONSTACK) el
+      # manejador no tiene dónde correr y no queda informe; con
+      # ella debe quedar cabecera SIGSEGV + backtrace y muerte 139.
+      - name: Sonda de stack overflow post-CoreCLR (Linux) y asserts
+        run: |
+          datos="$RUNNER_TEMP/glass-crash-stack-overflow-linux"
+          rm -rf "$datos"
+          mkdir -p "$datos"
+          set +e
+          GLASS_MANAGED_DIR="$PWD/managed/GlassEngine.Core/bin/Debug/net8.0" \
+          GLASS_LAUNCHER_HOME="$datos" \
+          GLASS_CRASH_TEST='stack-overflow-post-coreclr' \
+            ./target/debug/glass_app
+          codigo=$?
+          set -e
+          echo "Codigo de salida de la sonda stack-overflow Linux: $codigo"
+          if [ "$codigo" -eq 86 ] || [ "$codigo" -eq 87 ]; then
+            echo "--- glass.log ---"; cat "$datos/glass.log" || true
+            echo "Sonda stack-overflow invalida: ScriptHost no inicializo o sin respuesta gestionada."
+            exit 1
+          fi
+          if [ "$codigo" -ne 139 ]; then
+            echo "La sonda no murio por SIGSEGV (esperado 139)."
+            exit 1
+          fi
+          echo "--- glass.log ---"
+          cat "$datos/glass.log"
+          grep -Eq 'SONDA post-CoreCLR: ScriptHost inicializado, código gestionado ejecutado \([1-9][0-9]* bytes\)' "$datos/glass.log" || {
+            echo "glass.log no confirma codigo gestionado antes del overflow."
+            exit 1
+          }
+          grep -q 'SONDA stack-overflow: recursión nativa ahora' "$datos/glass.log" || {
+            echo "glass.log no confirma la recursion de la sonda."
+            exit 1
+          }
+          log="$datos/glass_crash.log"
+          if [ ! -s "$log" ]; then
+            echo "Falta glass_crash.log tras el stack overflow: el manejador no pudo escribir con la pila agotada."
+            exit 1
+          fi
+          echo "$log : $(stat -c%s "$log") bytes"
+          echo "--- glass_crash.log stack-overflow ---"
+          cat "$log"
+          grep -Eq 'CRASH NATIVO: SIGSEGV si_code=[12] si_addr=0x[0-9a-f]+ pid=[0-9]+ tid=[0-9]+' "$log" || {
+            echo "glass_crash.log no lleva la cabecera SIGSEGV del overflow."
+            exit 1
+          }
+          grep -q 'Backtrace nativo:' "$log" || {
+            echo "glass_crash.log no lleva la seccion de backtrace."
+            exit 1
+          }
+          echo "Sonda stack-overflow Linux OK: informe escrito desde la altstack."
+
       - name: Tests del workspace
         # xvfb + lavapipe: los tests que tocan Vulkan corren headless con el
         # ICD de software de Mesa localizado en el paso anterior.
@@ -249,3 +303,53 @@ jobs:
             throw 'Minidump post-CoreCLR menor de 2 MB: no discrimina CoreCLR cargado.'
           }
           Write-Host 'Sonda post-CoreCLR OK: el filtro sobrevive a CoreCLR.'
+
+      # Stack overflow genuino tras CoreCLR en Windows: recursión
+      # nativa real. Lo garantizado por el filtro es la cabecera
+      # STACK_OVERFLOW en glass_crash.log (con la reserva de pila
+      # del hilo principal) y la muerte con 0xC00000FD; el
+      # minidump se omite a propósito (dbghelp sin pila) y el log
+      # lo declara. __fastfail no pasa por el filtro: sin volcado
+      # posible en proceso, declarado.
+      - name: Sonda de stack overflow post-CoreCLR (Windows) y asserts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $datos = Join-Path $env:RUNNER_TEMP 'glass-crash-stack-overflow'
+          if (Test-Path $datos) { Remove-Item -Recurse -Force $datos }
+          New-Item -ItemType Directory -Force -Path $datos | Out-Null
+          $env:GLASS_MANAGED_DIR = Join-Path $PWD 'managed/GlassEngine.Core/bin/Debug/net8.0'
+          $env:GLASS_LAUNCHER_HOME = $datos
+          $env:GLASS_CRASH_TEST = 'stack-overflow-post-coreclr'
+          $proc = Start-Process -FilePath 'target/release/glass_app.exe' -Wait -PassThru -NoNewWindow
+          Write-Host "Codigo de salida de la sonda stack-overflow: $($proc.ExitCode)"
+          if ($proc.ExitCode -eq 86 -or $proc.ExitCode -eq 87) {
+            throw 'Sonda stack-overflow invalida: ScriptHost no inicializo (ver glass.log).'
+          }
+          # 0xC00000FD como entero con signo: muerte por
+          # STATUS_STACK_OVERFLOW, no exit limpio ni otro crash.
+          if ($proc.ExitCode -ne -1073741571) {
+            throw "La sonda no murio por STACK_OVERFLOW (esperado -1073741571, llego $($proc.ExitCode))."
+          }
+          $sesion = Get-Content (Join-Path $datos 'glass.log') -Raw
+          Write-Host '--- glass.log ---'
+          Write-Host $sesion
+          if ($sesion -notmatch 'SONDA post-CoreCLR: ScriptHost inicializado, código gestionado ejecutado \([1-9][0-9]* bytes\)') {
+            throw 'glass.log no confirma codigo gestionado antes del overflow.'
+          }
+          if ($sesion -notmatch 'SONDA stack-overflow: recursión nativa ahora') {
+            throw 'glass.log no confirma la recursion de la sonda.'
+          }
+          $log = Join-Path $datos 'glass_crash.log'
+          if (-not (Test-Path $log)) { throw 'Falta glass_crash.log tras el stack overflow: el filtro no pudo escribir con la pila agotada.' }
+          Write-Host "$log : $((Get-Item $log).Length) bytes"
+          $texto = Get-Content $log -Raw
+          Write-Host '--- glass_crash.log stack-overflow ---'
+          Write-Host $texto
+          if ($texto -notmatch 'CRASH NATIVO: STACK_OVERFLOW \(0xc00000fd\)') {
+            throw 'glass_crash.log no lleva la cabecera STACK_OVERFLOW.'
+          }
+          if ($texto -notmatch 'Minidump omitido: STACK_OVERFLOW') {
+            throw 'glass_crash.log no declara el minidump omitido en overflow.'
+          }
+          Write-Host 'Sonda stack-overflow Windows OK: cabecera escrita, minidump omitido declarado.'

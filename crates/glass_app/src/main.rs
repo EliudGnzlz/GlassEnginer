@@ -22192,8 +22192,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // crash nativo: si glass_crash.log/.dmp no aparecen, el filtro
     // quedó pisado por CoreCLR y hay que reinstalarlo tras el host,
     // como las señales. Sin ScriptHost no hay sonda válida: salida 3.
+    // Sonda stack-overflow-post-coreclr: misma inicialización real
+    // y código gestionado ejecutado, pero el crash es recursión
+    // nativa genuina hasta agotar la pila. En Linux el manejador
+    // debe escribir glass_crash.log desde la altstack propia
+    // (SA_ONSTACK); en Windows el filtro debe dejar la cabecera
+    // STACK_OVERFLOW (0xC00000FD) con la reserva de pila del hilo
+    // principal, sin minidump (omitido y declarado en el log).
     #[cfg(debug_assertions)]
-    if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("segv-post-coreclr") {
+    if matches!(
+        std::env::var("GLASS_CRASH_TEST").as_deref(),
+        Ok("segv-post-coreclr") | Ok("stack-overflow-post-coreclr")
+    ) {
         let managed_dir = std::env::var_os("GLASS_MANAGED_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {
@@ -22221,6 +22231,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 log::error!("SONDA post-CoreCLR inválida: sin respuesta gestionada");
                 std::process::exit(87);
             }
+        }
+        if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("stack-overflow-post-coreclr") {
+            log::info!(
+                "SONDA stack-overflow: recursión nativa ahora tras código gestionado"
+            );
+            // Recursión genuina con marco grande y uso tras la
+            // llamada (sin tail-call): agota la pila del hilo
+            // principal en miles de marcos, no en millones.
+            // Recursión incondicional a propósito: es la sonda.
+            #[allow(unconditional_recursion)]
+            #[inline(never)]
+            fn recursion_sonda(profundidad: u64) -> u64 {
+                let mut bloque = [0u8; 4096];
+                unsafe {
+                    std::ptr::write_volatile(bloque.as_mut_ptr(), profundidad as u8);
+                    std::ptr::write_volatile(bloque.as_mut_ptr().add(4095), 1);
+                }
+                std::hint::black_box(&bloque);
+                let resto = recursion_sonda(profundidad + 1);
+                let primero = unsafe { std::ptr::read_volatile(bloque.as_ptr()) };
+                resto + primero as u64
+            }
+            std::hint::black_box(recursion_sonda(0));
+            std::process::exit(4);
         }
         // Fallo real de memoria en ambas plataformas, no raise():
         // en Unix raise() lleva si_code=SI_USER y el handler SIGSEGV
