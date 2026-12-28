@@ -54,6 +54,20 @@ namespace UnityEngine
         private static bool s_volcandoOnEnable;
         private static readonly Queue<(string Guid, long FileId, ScriptableObject Instancia)> s_onEnablePendientes = new();
 
+        // Pendientes cuyo OnEnable nunca corrió no quedan en
+        // caché: un cache-hit posterior los serviría sin inicializar.
+        private static void RetirarPendientesDeCache()
+        {
+            while (s_onEnablePendientes.Count > 0)
+            {
+                var (g, f, pendiente) = s_onEnablePendientes.Dequeue();
+                var k = (g, f);
+                if (s_compartidos.TryGetValue(k, out ScriptableObject? otra)
+                    && ReferenceEquals(otra, pendiente))
+                    s_compartidos.Remove(k);
+            }
+        }
+
         private static void VolcarOnEnablePendientes()
         {
             if (s_volcandoOnEnable)
@@ -79,14 +93,7 @@ namespace UnityEngine
                         if (s_compartidos.TryGetValue(clave, out ScriptableObject? cacheada)
                             && ReferenceEquals(cacheada, instancia))
                             s_compartidos.Remove(clave);
-                        while (s_onEnablePendientes.Count > 0)
-                        {
-                            var (g, f, pendiente) = s_onEnablePendientes.Dequeue();
-                            var k = (g, f);
-                            if (s_compartidos.TryGetValue(k, out ScriptableObject? otra)
-                                && ReferenceEquals(otra, pendiente))
-                                s_compartidos.Remove(k);
-                        }
+                        RetirarPendientesDeCache();
                         throw;
                     }
                 }
@@ -278,7 +285,7 @@ namespace UnityEngine
                 catch (Exception)
                 {
                     if (esRaiz)
-                        s_onEnablePendientes.Clear();
+                        RetirarPendientesDeCache();
                     // No se cachea un fracaso (regla de Load): la
                     // instancia a medio construir no debe quedar viva.
                     if (s_compartidos.TryGetValue(clave, out ScriptableObject? cacheada)
