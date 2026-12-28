@@ -46,10 +46,11 @@ fn huella(ruta: &Path) -> Huella {
 
 /// ¿La muerte fue anormal? Unix: señal distinta de las de cierre
 /// pedido (SIGHUP/SIGINT/SIGTERM son el usuario o el sistema cerrando,
-/// no un crash). Windows: código NTSTATUS de severidad error
-/// (0xC0000000..=0xCFFFFFFF, p. ej. 0xC0000409 de `__fastfail`,
-/// 0xC0000005 de ACCESS_VIOLATION); un exit normal con código, aunque
-/// sea distinto de cero (argumentos inválidos), no es crash.
+/// no un crash). Windows: NTSTATUS de severidad error (bits altos 11:
+/// 0xC0000409 de `__fastfail`, 0xC0000005 ACCESS_VIOLATION, 0xE0434352
+/// excepción CLR no controlada), salvo STATUS_CONTROL_C_EXIT
+/// (0xC000013A), que es cierre pedido. Un exit normal con código,
+/// aunque sea distinto de cero (argumentos inválidos), no es crash.
 fn muerte_anormal(estado: &ExitStatus) -> Option<String> {
     #[cfg(unix)]
     {
@@ -65,7 +66,7 @@ fn muerte_anormal(estado: &ExitStatus) -> Option<String> {
     #[cfg(windows)]
     {
         let codigo = estado.code()? as u32;
-        if (0xC000_0000..=0xCFFF_FFFF).contains(&codigo) {
+        if codigo & 0xC000_0000 == 0xC000_0000 && codigo != 0xC000_013A {
             return Some(format!("codigo=0x{codigo:08x}"));
         }
         None
@@ -77,10 +78,31 @@ fn muerte_anormal(estado: &ExitStatus) -> Option<String> {
     }
 }
 
+/// ¿El informe fresco es de ESTE hijo? La huella global no basta
+/// (peces .141): otra instancia concurrente puede escribir en el
+/// mismo log y suprimir nuestra cabecera. Las cabeceras en proceso
+/// llevan `pid=<hijo>`; fresco solo si la cola añadida durante la
+/// sesión contiene ese pid.
+fn informe_fresco(ruta: &Path, antes: Huella, pid_hijo: u32) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let offset = antes.map(|(len, _)| len).unwrap_or(0);
+    let Ok(mut f) = std::fs::File::open(ruta) else {
+        return false;
+    };
+    if f.seek(SeekFrom::Start(offset)).is_err() {
+        return false;
+    }
+    let mut cola = String::new();
+    if f.read_to_string(&mut cola).is_err() {
+        return false;
+    }
+    cola.contains(&format!("pid={pid_hijo}"))
+}
+
 /// Decisión pura del vigilante: escribe solo si la muerte fue anormal
-/// y el informe en proceso no es fresco (huella sin cambio).
-fn debe_escribir(anormal: bool, antes: Huella, despues: Huella) -> bool {
-    anormal && antes == despues
+/// y no hay informe fresco de este hijo.
+fn debe_escribir(anormal: bool, fresco: bool) -> bool {
+    anormal && !fresco
 }
 
 fn escribir_cabecera(ruta: &Path, detalle: &str, pid_hijo: u32) {
@@ -100,7 +122,10 @@ fn escribir_cabecera(ruta: &Path, detalle: &str, pid_hijo: u32) {
         let _ = f.write_all(linea.as_bytes());
         let _ = f.flush();
     }
-    eprint!("{linea}");
+    // Sin eprint!: si stderr está cerrado/roto, la macro entra en
+    // pánico y el padre moriría con 101 en vez de propagar el crash
+    // del hijo (peces .141). Fallo de stderr se ignora.
+    let _ = std::io::stderr().write_all(linea.as_bytes());
 }
 
 /// Punto de entrada del vigilante, lo primero en `main`.
@@ -116,31 +141,51 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
         return false;
     }
     let Ok(exe) = std::env::current_exe() else {
-        eprintln!("Vigilante de crash: sin current_exe, se corre en proceso.");
+        let _ = writeln!(std::io::stderr(), "Vigilante de crash: sin current_exe, se corre en proceso.");
         return false;
     };
     let antes = huella(ruta_crash);
-    let hijo = Command::new(exe)
-        .args(std::env::args_os().skip(1))
-        .env(ENV_HIJO, "1")
-        .spawn();
+    let mut comando = Command::new(exe);
+    comando.args(std::env::args_os().skip(1)).env(ENV_HIJO, "1");
+    // Sin huérfanos (peces .141): si matan solo al padre (host MCP
+    // que termina el PID que lanzó), el hijo no debe seguir vivo sin
+    // vigilante ni reteniendo los stdio del host. Unix: el hijo pide
+    // SIGTERM cuando muera su padre (PR_SET_PDEATHSIG, con guarda de
+    // carrera por ppid). Windows: job object kill-on-close abajo.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let pid_padre = std::process::id() as libc::pid_t;
+        unsafe {
+            comando.pre_exec(move || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                if libc::getppid() != pid_padre {
+                    libc::raise(libc::SIGTERM);
+                }
+                Ok(())
+            });
+        }
+    }
+    let hijo = comando.spawn();
     let mut hijo = match hijo {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("Vigilante de crash: no se pudo relanzar ({e}), se corre en proceso.");
+            let _ = writeln!(std::io::stderr(), "Vigilante de crash: no se pudo relanzar ({e}), se corre en proceso.");
             return false;
         }
     };
     let pid_hijo = hijo.id();
+    #[cfg(windows)]
+    let _job = asignar_job_kill_on_close(&hijo);
     let estado = match hijo.wait() {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("Vigilante de crash: wait fallo ({e}).");
+            let _ = writeln!(std::io::stderr(), "Vigilante de crash: wait fallo ({e}).");
             std::process::exit(1);
         }
     };
     let anormal = muerte_anormal(&estado);
-    if debe_escribir(anormal.is_some(), antes, huella(ruta_crash)) {
+    if debe_escribir(anormal.is_some(), informe_fresco(ruta_crash, antes, pid_hijo)) {
         escribir_cabecera(ruta_crash, anormal.as_deref().unwrap_or("?"), pid_hijo);
     }
     // Morir como murió el hijo: mismo código, misma señal. El crash no
@@ -150,6 +195,13 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
         use std::os::unix::process::ExitStatusExt;
         if let Some(senal) = estado.signal() {
             unsafe {
+                // Desbloquear primero: con la señal enmascarada heredada,
+                // raise() no mataría y el fallback exit(128+n) no es
+                // morir por la señal para waitpid (peces .141).
+                let mut mascara: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut mascara);
+                libc::sigaddset(&mut mascara, senal);
+                libc::pthread_sigmask(libc::SIG_UNBLOCK, &mascara, std::ptr::null_mut());
                 libc::signal(senal, libc::SIG_DFL);
                 libc::raise(senal);
             }
@@ -159,20 +211,54 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
     std::process::exit(estado.code().unwrap_or(1));
 }
 
+/// Job object con kill-on-close: si el padre muere (TerminateProcess
+/// incluido), el handle del job se cierra y Windows mata al hijo.
+/// Devuelve el handle para mantenerlo vivo mientras espera; `None`
+/// si algo falla (se sigue vigilando, declarado por stderr).
+#[cfg(windows)]
+fn asignar_job_kill_on_close(hijo: &std::process::Child) -> Option<isize> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return None;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const core::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if ok == 0 || AssignProcessToJobObject(job, hijo.as_raw_handle() as _) == 0 {
+            let _ = writeln!(
+                std::io::stderr(),
+                "Vigilante de crash: job kill-on-close no asignado; si matan al padre el hijo puede quedar huerfano."
+            );
+            return None;
+        }
+        Some(job as isize)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn escribe_solo_anormal_sin_informe_fresco() {
-        // __fastfail: muerte anormal, log intacto -> escribe.
-        assert!(debe_escribir(true, None, None));
-        assert!(debe_escribir(true, Some((10, 5)), Some((10, 5))));
-        // Crash con informe en proceso (log creció) -> no duplica.
-        assert!(!debe_escribir(true, None, Some((900, 9))));
-        assert!(!debe_escribir(true, Some((10, 5)), Some((900, 9))));
+        // __fastfail: muerte anormal sin informe de este hijo.
+        assert!(debe_escribir(true, false));
+        // Crash con informe fresco en proceso -> no duplica.
+        assert!(!debe_escribir(true, true));
         // Muerte limpia o exit con código -> nunca escribe.
-        assert!(!debe_escribir(false, None, None));
-        assert!(!debe_escribir(false, Some((10, 5)), Some((10, 5))));
+        assert!(!debe_escribir(false, false));
+        assert!(!debe_escribir(false, true));
     }
 }
