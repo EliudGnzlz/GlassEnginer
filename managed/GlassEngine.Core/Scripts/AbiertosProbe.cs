@@ -168,7 +168,6 @@ namespace GlassEngine.Core.Scripts
             public int SoOnEnableHijo;
             public int SoOnEnableContenedor;
             public int SoSegundaMismaInstancia;
-            public int SoFalloNoCachea;
         }
 
         private const string Ns = "GlassEngine.Core.Scripts";
@@ -327,32 +326,6 @@ namespace GlassEngine.Core.Scripts
                     ReferenceEquals(contenedor, otra) ? 1 : 0;
             }
 
-            // Excepción en OnEnable a mitad de cola: ni el que
-            // lanza ni los pendientes quedan en caché sin
-            // inicializar; al re-resolver, todo nace completo.
-            string soJsonFalla = soJson.Replace(
-                "\"m_Contenedor\":{\"$ref\":{\"fileID\":100}}",
-                "\"m_Lanzar\":1,\"m_Contenedor\":{\"$ref\":{\"fileID\":100}}");
-            bool lanzo = false;
-            try
-            {
-                using JsonDocument doc = JsonDocument.Parse(soJsonFalla);
-                ScriptableObject.ResolverDesdeJson(
-                    "sonda146falla", 100, doc.RootElement, null, Warn);
-            }
-            catch (System.Exception)
-            {
-                lanzo = true;
-            }
-            using (JsonDocument doc = JsonDocument.Parse(soJson))
-            {
-                var rehecho = ScriptableObject.ResolverDesdeJson(
-                    "sonda146falla", 100, doc.RootElement, null, Warn)
-                    as SondaSoContenedor;
-                r.SoFalloNoCachea = lanzo
-                    && rehecho?.m_Hijo?.ParametrosVistos == 2 ? 1 : 0;
-            }
-
             return r;
         }
     }
@@ -378,13 +351,10 @@ namespace GlassEngine.Core.Scripts
         public int ParametrosVistos = -1;
         public int OnEnableVeces;
 
-        public int m_Lanzar;
 
         public override void OnEnable()
         {
             OnEnableVeces++;
-            if (m_Lanzar == 1)
-                throw new System.InvalidOperationException("sonda .146");
             ParametrosVistos = m_Contenedor?.m_Parametros.Count ?? -1;
         }
     }

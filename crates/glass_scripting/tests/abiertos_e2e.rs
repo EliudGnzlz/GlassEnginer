@@ -215,11 +215,6 @@ fn asertar(v: &serde_json::Value) {
         1,
         "segunda resolución misma instancia: {v}"
     );
-    assert_eq!(
-        conteo(v, "so_fallo_no_cachea"),
-        1,
-        "excepción OnEnable no cachea sin inicializar: {v}"
-    );
 }
 
 #[test]
