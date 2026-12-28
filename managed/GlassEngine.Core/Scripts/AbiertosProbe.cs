@@ -169,6 +169,8 @@ namespace GlassEngine.Core.Scripts
             public int SoOnEnableContenedor;
             public int SoSegundaMismaInstancia;
             public int SoFalloNoCachea;
+            public int SoFalloLanzo;
+            public int SoFalloVistos;
         }
 
         private const string Ns = "GlassEngine.Core.Scripts";
@@ -348,6 +350,8 @@ namespace GlassEngine.Core.Scripts
                 var rehecho = ScriptableObject.ResolverDesdeJson(
                     "sonda146falla", 100, doc.RootElement, null, Warn)
                     as SondaSoContenedor;
+                r.SoFalloLanzo = lanzo ? 1 : 0;
+                r.SoFalloVistos = rehecho?.m_Hijo?.ParametrosVistos ?? -9;
                 r.SoFalloNoCachea = lanzo
                     && rehecho?.m_Hijo?.ParametrosVistos == 2 ? 1 : 0;
             }
