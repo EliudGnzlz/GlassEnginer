@@ -184,10 +184,18 @@ jobs:
             echo "glass_crash.log no lleva la seccion de backtrace."
             exit 1
           }
+          # Marcos: simbolos de glibc o direcciones rbp escritas
+          # una a una. El unwinder de glibc puede faultar
+          # atravesando marcos de CoreCLR con la pila agotada
+          # (medido en la .140: cabecera escrita y muerte que sin
+          # la guarda de senal original salia 139 en vez de 134);
+          # lo garantizado es cabecera + direcciones en disco y
+          # muerte 134, los simbolos son best-effort.
           marcos=$(grep -c 'glass_app' "$log" || true)
-          echo "Marcos de backtrace con glass_app: $marcos"
-          if [ "$marcos" -lt 1 ]; then
-            echo "Backtrace sin marcos del binario: informe no discriminante."
+          direcciones=$(grep -cE '^0x[0-9a-f]+$' "$log" || true)
+          echo "Marcos con simbolo glass_app: $marcos, direcciones rbp: $direcciones"
+          if [ "$marcos" -lt 1 ] && [ "$direcciones" -lt 1 ]; then
+            echo "Backtrace sin marcos ni direcciones: informe no discriminante."
             exit 1
           fi
           echo "Sonda stack-overflow post-CoreCLR Linux OK: informe SIGABRT escrito."

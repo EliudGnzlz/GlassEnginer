@@ -298,6 +298,25 @@ static RUTA_CRASH_C: OnceLock<std::ffi::CString> = OnceLock::new();
 #[cfg(any(unix, windows))]
 static EN_CRASH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Primera señal fatal que entró al manejador (Unix). Si el propio
+/// informe faulta después (el unwinder de `backtrace` no es
+/// async-signal-safe y puede segfaultear atravesando marcos de
+/// CoreCLR con la pila agotada: medido en CI de la .140, cabecera
+/// SIGABRT escrita y muerte 139 en vez de 134), la salida de
+/// emergencia usa ESTA señal: el código de muerte sigue siendo el
+/// del crash original, no el del fallo del informe.
+#[cfg(unix)]
+static SENAL_ORIGINAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Salida de emergencia del manejador: `_exit(128 + señal
+/// original)`. La usan la guarda de reentrada y la alarma
+/// anti-deadlock del unwinder.
+#[cfg(unix)]
+extern "C" fn salir_con_senal_original(_senal: libc::c_int) {
+    let original = SENAL_ORIGINAL.load(std::sync::atomic::Ordering::SeqCst);
+    unsafe { libc::_exit(128 + if original != 0 { original } else { _senal }) }
+}
+
 /// Manejador de señales fatales (SIGSEGV/SIGABRT/SIGBUS/SIGFPE/
 /// SIGILL). El hook de pánico no ve un segfault nativo: sin esto, la
 /// caída intermitente al entrar en Play (medida en la .112, sin
@@ -314,18 +333,76 @@ static EN_CRASH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// llamadas async-signal-safe; `backtrace`/`backtrace_symbols_fd`
 /// NO lo son (pueden tomar locks de malloc/dl), así que van después
 /// de la cabecera ya en disco y con un `alarm` de guarda: si el
-/// unwinder deadlockea, SIGALRM mata el proceso en vez de colgarlo.
+/// unwinder deadlockea o faulta, la salida conserva el código de
+/// la señal original en vez de colgar o morir por otra señal.
+/// Paseo de la cadena de frame pointers (rbp) del contexto de la
+/// señal, escribiendo cada dirección de retorno en cuanto se lee.
+/// Validación mínima antes de cada salto: alineado, estrictamente
+/// creciente (la pila crece hacia abajo) y salto acotado; aun así
+/// un rbp corrupto puede faultar al leerlo, y por eso cada marco
+/// se escribe antes de leer el siguiente y la guarda de reentrada
+/// conserva el código de muerte. En release sin frame pointers la
+/// cadena puede cortarse pronto: es evidencia parcial declarada,
+/// el backtrace con símbolos de glibc va después igualmente.
+#[cfg(all(unix, target_arch = "x86_64"))]
+unsafe fn escribir_marcos_direcciones(fd_crash: i32, contexto: *mut libc::c_void) {
+    unsafe {
+        if contexto.is_null() {
+            return;
+        }
+        let uc = &*(contexto as *const libc::ucontext_t);
+        let rip = uc.uc_mcontext.gregs[libc::REG_RIP as usize] as usize;
+        let mut rbp = uc.uc_mcontext.gregs[libc::REG_RBP as usize] as usize;
+        let escribir = |direccion: usize| {
+            let mut linea = [0u8; 32];
+            linea[0] = b'0';
+            linea[1] = b'x';
+            let hex = hexadecimal(direccion);
+            let digitos = hex.as_bytes();
+            linea[2..2 + digitos.len()].copy_from_slice(digitos);
+            linea[2 + digitos.len()] = b'\n';
+            let total = 3 + digitos.len();
+            if fd_crash >= 0 {
+                libc::write(fd_crash, linea.as_ptr() as *const libc::c_void, total);
+            }
+            libc::write(2, linea.as_ptr() as *const libc::c_void, total);
+        };
+        if rip != 0 {
+            escribir(rip);
+        }
+        for _ in 0..32 {
+            if rbp == 0 || rbp % 8 != 0 {
+                break;
+            }
+            let siguiente = *(rbp as *const usize);
+            let retorno = *((rbp + 8) as *const usize);
+            if retorno == 0 {
+                break;
+            }
+            escribir(retorno);
+            if siguiente <= rbp || siguiente - rbp > 16 * 1024 * 1024 {
+                break;
+            }
+            rbp = siguiente;
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "x86_64")))]
+unsafe fn escribir_marcos_direcciones(_fd_crash: i32, _contexto: *mut libc::c_void) {}
+
 #[cfg(unix)]
 extern "C" fn manejador_crash(
     senal: libc::c_int,
     info: *mut libc::siginfo_t,
-    _contexto: *mut libc::c_void,
+    contexto: *mut libc::c_void,
 ) {
     use std::sync::atomic::Ordering;
     unsafe {
         if EN_CRASH.swap(true, Ordering::SeqCst) {
-            libc::_exit(128 + senal);
+            salir_con_senal_original(senal);
         }
+        SENAL_ORIGINAL.store(senal, Ordering::SeqCst);
         let (codigo, direccion) = if info.is_null() {
             (0, 0usize)
         } else {
@@ -368,9 +445,22 @@ extern "C" fn manejador_crash(
         }
         libc::write(2, buf.as_ptr() as *const libc::c_void, n);
 
-        // Guarda anti-deadlock del unwinder (no async-signal-safe).
-        libc::signal(libc::SIGALRM, libc::SIG_DFL);
+        // Guarda anti-deadlock del unwinder (no async-signal-safe):
+        // si salta, la salida conserva el código de la señal
+        // original en vez de morir por SIGALRM (142).
+        let mut accion_alarma: libc::sigaction = std::mem::zeroed();
+        accion_alarma.sa_sigaction = salir_con_senal_original as *const () as usize;
+        accion_alarma.sa_flags = libc::SA_ONSTACK;
+        libc::sigemptyset(&mut accion_alarma.sa_mask);
+        libc::sigaction(libc::SIGALRM, &accion_alarma, std::ptr::null_mut());
         libc::alarm(5);
+        // Marcos por cadena rbp, escritos uno a uno ANTES del
+        // unwinder de glibc: si este faulta atravesando marcos de
+        // CoreCLR (medido en CI .140), las direcciones ya están en
+        // disco y la guarda de reentrada conserva el código de
+        // muerte original. Sin símbolos: se resuelven contra el
+        // binario con addr2line si hace falta.
+        escribir_marcos_direcciones(fd_crash, contexto);
         // 32 marcos: en un hilo ajeno sin preparar la altstack
         // puede ser la pequeña de std (8192 bytes medidos) y el
         // frame del manejador debe caber; la cabecera ya está en
