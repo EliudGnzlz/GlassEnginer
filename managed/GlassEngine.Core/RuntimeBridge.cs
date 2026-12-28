@@ -214,6 +214,17 @@ public static class RuntimeBridge
     private static readonly Dictionary<(ulong EntityId, string Clase, uint Occurrence, ulong Generation), int>
         _indiceInstancias = new();
 
+    // Índice entidad -> handles vivos: Destroy(gameObject) finaliza
+    // las instancias del subárbol y Destroy(componente) la suya; sin
+    // índice cada Destroy barría _instances entero, y un teardown
+    // donde cada OnDestroy destruye su objeto (limpieza típica
+    // estilo Unity) quedaba O(I²). Se mantiene en cada alta/baja y
+    // se reconstruye en bloque con el de identidad; si el conteo no
+    // cuadra con _instances (alta por una vía no indexada), el
+    // primer uso lo reconstruye antes de leerlo.
+    private static readonly Dictionary<ulong, HashSet<int>> _handlesPorEntidad = new();
+    private static int _handlesIndexados;
+
     // Generación de escena vigente: la fija CreateScriptInstanceEx
     // (nunca retrocede) y PurgarGeneracion; el export clásico crea
     // con ocurrencia 0 y esta generación.
@@ -6897,6 +6908,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             handle = _nextHandle++;
             _instances[handle] = instance;
             _indiceInstancias[clave] = handle;
+            RegistrarHandleEntidad(handle, entityId);
             if (generation > _generacionActual)
                 _generacionActual = generation;
         }
@@ -6921,6 +6933,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             lock (_sync)
             {
                 _instances.Remove(handle);
+                QuitarHandleEntidad(handle, entityId);
                 if (_indiceInstancias.TryGetValue(clave, out int registrado)
                     && registrado == handle)
                     _indiceInstancias.Remove(clave);
@@ -6958,11 +6971,49 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private static void ReconstruirIndiceInstancias()
     {
         _indiceInstancias.Clear();
+        _handlesPorEntidad.Clear();
+        _handlesIndexados = 0;
         foreach (KeyValuePair<int, GlassBehaviour> par in _instances)
         {
             if (par.Value.ClassName.Length > 0)
                 _indiceInstancias[ClaveDe(par.Value)] = par.Key;
+            RegistrarHandleEntidad(par.Key, par.Value.EntityId);
         }
+    }
+
+    /// <summary>Alta en el índice por entidad. Llamar con _sync.</summary>
+    private static void RegistrarHandleEntidad(int handle, ulong entityId)
+    {
+        if (!_handlesPorEntidad.TryGetValue(entityId, out HashSet<int>? handles))
+        {
+            handles = new HashSet<int>();
+            _handlesPorEntidad[entityId] = handles;
+        }
+        if (handles.Add(handle))
+            _handlesIndexados++;
+    }
+
+    /// <summary>Baja del índice por entidad. Llamar con _sync.</summary>
+    private static void QuitarHandleEntidad(int handle, ulong entityId)
+    {
+        if (_handlesPorEntidad.TryGetValue(entityId, out HashSet<int>? handles)
+            && handles.Remove(handle))
+        {
+            _handlesIndexados--;
+            if (handles.Count == 0)
+                _handlesPorEntidad.Remove(entityId);
+        }
+    }
+
+    /// <summary>
+    /// Índice por entidad listo para leer: si el conteo no cuadra
+    /// con _instances se reconstruye en bloque una vez. Llamar con
+    /// _sync.
+    /// </summary>
+    private static void AsegurarIndiceEntidad()
+    {
+        if (_handlesIndexados != _instances.Count)
+            ReconstruirIndiceInstancias();
     }
 
     /// <summary>
@@ -6978,6 +7029,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 instancia.Destruido = true;
             _instances.Clear();
             _indiceInstancias.Clear();
+            _handlesPorEntidad.Clear();
+            _handlesIndexados = 0;
             // Las instancias StateMachineBehaviour pertenecen al mismo
             // ensamblado/generación: se reconstruyen al siguiente uso.
             _smbRegistros.Clear();
@@ -8337,6 +8390,131 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         }
     }
 
+    // Ids falsos únicos por llamada de SerializedObjectProbe: el
+    // lector de búfer Rust llama dos veces y cada pasada debe nacer
+    // con wrappers nuevos, sin chocar con la anterior.
+    private static ulong s_sondaSerializadoSeq;
+
+    /// <summary>
+    /// Sonda E2E del frente DemoFacility .142 (objeto serializado
+    /// spawneado en Play): un huésped inactivo recibe su sobre
+    /// autorado, corre Initialise manual antes del Awake diferido
+    /// (fija su clave de instancia), la reconciliación reaplica el
+    /// sobre y Initialise corre otra vez. La clave debe seguir
+    /// siendo la de instancia, sin errores ni recursión, y el
+    /// estado runtime no debe revertirse; solo la referencia
+    /// anidada que seguía a null se rellena. Segunda parte:
+    /// jerarquía padre/hijo con Initialise recursiva y rechazo de
+    /// ciclo en SetParent. Todo medido, ningún true escrito.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "SerializedObjectProbe")]
+    public static int SerializedObjectProbe(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            const int claveAutorada = 435799268;
+            // Primer sobre: la referencia anidada aún no resuelve
+            // (texto null); la reaplicación la trae resuelta.
+            string sobre1 =
+                "{\"v\":1,\"name\":\"SondaSerializado\",\"tag\":\"Untagged\",\"active\":false," +
+                "\"fields\":{\"claveSerializacion\":" + claveAutorada +
+                ",\"contadorRuntime\":7,\"datos\":{\"valor\":3,\"texto\":null}}}";
+            string sobre2 =
+                "{\"v\":1,\"name\":\"SondaSerializado\",\"tag\":\"Untagged\",\"active\":false," +
+                "\"fields\":{\"claveSerializacion\":" + claveAutorada +
+                ",\"contadorRuntime\":7,\"datos\":{\"valor\":3,\"texto\":\"relleno\"}}}";
+            byte[] sobreBytes = System.Text.Encoding.UTF8.GetBytes(sobre1);
+            byte[] sobre2Bytes = System.Text.Encoding.UTF8.GetBytes(sobre2);
+
+            // Parte A: sobre -> Initialise -> reaplicación -> Initialise.
+            GlassEngine.Core.Scripts.SondaObjetoSerializado.ReiniciarContadores();
+            ulong entidadSonda = 910000 + (++s_sondaSerializadoSeq);
+            var host = new GlassEngine.Core.Hosting.MonoBehaviourHost(
+                typeof(GlassEngine.Core.Scripts.SondaObjetoSerializado));
+            host.EntityId = entidadSonda;
+            host.Awake();
+            var sonda = (GlassEngine.Core.Scripts.SondaObjetoSerializado)host.Wrapped;
+            int aplicar1 = host.ApplyScriptData(sobreBytes);
+            int claveTrasSobre = sonda.claveSerializacion;
+            sonda.Initialise();
+            int claveTrasInitialise = sonda.claveSerializacion;
+            int aplicar2 = host.ApplyScriptData(sobre2Bytes);
+            int claveTrasReaplicar = sonda.claveSerializacion;
+            sonda.Initialise();
+            int claveFinal = sonda.claveSerializacion;
+            int erroresA = GlassEngine.Core.Scripts.SondaObjetoSerializado.ErroresClave;
+            int llamadasA = GlassEngine.Core.Scripts.SondaObjetoSerializado.LlamadasInitialise;
+            int profundidadA = GlassEngine.Core.Scripts.SondaObjetoSerializado.ProfundidadMaxima;
+            int contadorFinal = sonda.contadorRuntime;
+            int datosValor = sonda.datos.valor;
+            string? datosTexto = sonda.datos.texto;
+            host.OnDestroy();
+            UnityEngine.Object.Destroy(sonda.gameObject);
+
+            // Parte B: jerarquía recursiva + ciclo rechazado.
+            GlassEngine.Core.Scripts.SondaObjetoSerializado.ReiniciarContadores();
+            var raiz = new UnityEngine.GameObject("SondaSerializadoRaiz");
+            var hijo = new UnityEngine.GameObject("SondaSerializadoHijo");
+            hijo.transform.SetParent(raiz.transform, false);
+            var compRaiz = raiz.AddComponent<GlassEngine.Core.Scripts.SondaObjetoSerializado>();
+            var compHijo = hijo.AddComponent<GlassEngine.Core.Scripts.SondaObjetoSerializado>();
+            compRaiz.claveSerializacion = claveAutorada;
+            compHijo.claveSerializacion = claveAutorada + 1;
+            compRaiz.Initialise();
+            compRaiz.Initialise();
+            compHijo.Initialise();
+            int erroresB = GlassEngine.Core.Scripts.SondaObjetoSerializado.ErroresClave;
+            int llamadasB = GlassEngine.Core.Scripts.SondaObjetoSerializado.LlamadasInitialise;
+            int profundidadB = GlassEngine.Core.Scripts.SondaObjetoSerializado.ProfundidadMaxima;
+            bool clavesEstablesB =
+                compRaiz.claveSerializacion == compRaiz.ClaveInstancia
+                && compHijo.claveSerializacion == compHijo.ClaveInstancia
+                && compRaiz.claveSerializacion != compHijo.claveSerializacion;
+            bool padreCoherente =
+                ReferenceEquals(hijo.transform.parent, raiz.transform)
+                || (hijo.transform.parent is not null
+                    && hijo.transform.parent.EntityId != 0
+                    && hijo.transform.parent.EntityId == raiz.EntityId);
+            int hijosRaiz = raiz.transform.childCount;
+            // Ciclo: la raíz no puede ser hija de su propio hijo.
+            raiz.transform.SetParent(hijo.transform, false);
+            bool cicloRechazado = raiz.transform.parent is null;
+            UnityEngine.Object.Destroy(raiz);
+            UnityEngine.Object.Destroy(hijo);
+
+            string json = System.Text.Json.JsonSerializer.Serialize(
+                new System.Collections.Generic.Dictionary<string, object?>
+                {
+                    ["aplicar1"] = aplicar1,
+                    ["aplicar2"] = aplicar2,
+                    ["clave_tras_sobre"] = claveTrasSobre,
+                    ["clave_tras_initialise"] = claveTrasInitialise,
+                    ["clave_tras_reaplicar"] = claveTrasReaplicar,
+                    ["clave_final"] = claveFinal,
+                    ["clave_autorada"] = claveAutorada,
+                    ["errores_clave_sobre"] = erroresA,
+                    ["llamadas_initialise_sobre"] = llamadasA,
+                    ["profundidad_sobre"] = profundidadA,
+                    ["contador_final"] = contadorFinal,
+                    ["datos_valor"] = datosValor,
+                    ["datos_texto"] = datosTexto,
+                    ["errores_clave_jerarquia"] = erroresB,
+                    ["llamadas_initialise_jerarquia"] = llamadasB,
+                    ["profundidad_jerarquia"] = profundidadB,
+                    ["claves_estables_jerarquia"] = clavesEstablesB ? 1 : 0,
+                    ["padre_coherente"] = padreCoherente ? 1 : 0,
+                    ["hijos_raiz"] = hijosRaiz,
+                    ["ciclo_rechazado"] = cicloRechazado ? 1 : 0,
+                });
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"SerializedObjectProbe falló: {ex.Message}");
+            return -3;
+        }
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "UpdateScriptInstance")]
     public static void UpdateScriptInstance(int handle, float deltaTime)
     {
@@ -8531,6 +8709,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         lock (_sync)
         {
             _instances.Remove(handle, out inst);
+            if (inst is not null)
+                QuitarHandleEntidad(handle, inst.EntityId);
             if (inst is not null
                 && _indiceInstancias.TryGetValue(ClaveDe(inst), out int registrado)
                 && registrado == handle)
@@ -8573,10 +8753,19 @@ public static int UiSetPivot(ulong entityId, float x, float y)
 
         lock (_sync)
         {
-            foreach (var par in _instances)
+            // Por el índice entidad -> handles: recoger solo las
+            // instancias del subárbol, sin barrer _instances entero
+            // en cada Destroy (O(I) por llamada, O(I²) en teardown).
+            AsegurarIndiceEntidad();
+            foreach (ulong id in conjunto)
             {
-                if (conjunto.Contains(par.Value.EntityId))
-                    recogidos.Add((par.Key, par.Value));
+                if (!_handlesPorEntidad.TryGetValue(id, out HashSet<int>? handles))
+                    continue;
+                foreach (int handle in handles)
+                {
+                    if (_instances.TryGetValue(handle, out GlassBehaviour? instancia))
+                        recogidos.Add((handle, instancia));
+                }
             }
             // Orden determinista: post-orden de entidades del llamador
             // (hijos antes que el padre) y handle ascendente dentro de
@@ -8589,6 +8778,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             foreach (var (handle, instanciaRecogida) in recogidos)
             {
                 _instances.Remove(handle);
+                QuitarHandleEntidad(handle, instanciaRecogida.EntityId);
                 if (_indiceInstancias.TryGetValue(ClaveDe(instanciaRecogida), out int registrado)
                     && registrado == handle)
                     _indiceInstancias.Remove(ClaveDe(instanciaRecogida));
@@ -8620,17 +8810,24 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         int? handleEncontrado = null;
         lock (_sync)
         {
-            foreach (var par in _instances)
+            // Solo los handles de su entidad, no _instances entero.
+            AsegurarIndiceEntidad();
+            if (_handlesPorEntidad.TryGetValue(instancia.EntityId, out HashSet<int>? handles))
             {
-                if (ReferenceEquals(par.Value, instancia))
+                foreach (int handle in handles)
                 {
-                    handleEncontrado = par.Key;
-                    break;
+                    if (_instances.TryGetValue(handle, out GlassBehaviour? candidata)
+                        && ReferenceEquals(candidata, instancia))
+                    {
+                        handleEncontrado = handle;
+                        break;
+                    }
                 }
             }
             if (handleEncontrado is { } h)
             {
                 _instances.Remove(h);
+                QuitarHandleEntidad(h, instancia.EntityId);
                 if (_indiceInstancias.TryGetValue(ClaveDe(instancia), out int registrado)
                     && registrado == h)
                     _indiceInstancias.Remove(ClaveDe(instancia));
@@ -8816,6 +9013,132 @@ public static int UiSetPivot(ulong entityId, float x, float y)
 
     private static void SondaWillRender() => _sondaCallbackWillRender++;
 
+
+    // Sonda idempotencia de registros + reaplicación de colecciones
+    // (.142 peces): Register→Unregister→Register antes de leer/
+    // drenar no duplica (GraphicRegistry ni las tres colas de
+    // CanvasUpdateRegistry) y ApplySoloReferenciasNulas rellena
+    // los elementos null de arrays/listas vivos sin pisar los
+    // presentes ni su identidad. Acción 5, idempotente por flag;
+    // los conteos son medidos sobre los objetos sonda.
+    private sealed class GraficoSondaCanvas : UnityEngine.UI.Graphic
+    {
+        public int Reconstrucciones;
+
+        public override void Rebuild(UnityEngine.UI.CanvasUpdate executing)
+            => Reconstrucciones++;
+    }
+
+    private sealed class AnidadaSondaColecciones
+    {
+        public UnityEngine.GameObject? dentro;
+        public int valor;
+    }
+
+    private sealed class ObjetivoSondaColecciones
+    {
+        public UnityEngine.GameObject?[] refs = Array.Empty<UnityEngine.GameObject?>();
+        public List<UnityEngine.GameObject?> lista = new();
+        public AnidadaSondaColecciones?[] anidadas =
+            Array.Empty<AnidadaSondaColecciones?>();
+        public string identidad = "";
+    }
+
+    private static bool _sondaIdempotenciaHecha;
+    private static readonly Dictionary<string, object?> _sondaIdempotencia = new();
+
+    private static void EjecutarSondaIdempotencia(ulong raiz, ulong hijo, ulong suelta)
+    {
+        var r = _sondaIdempotencia;
+        r.Clear();
+
+        // GraphicRegistry: alta→baja→alta antes de leer = una copia;
+        // baja→lectura = cero; alta tras la limpieza = una otra vez.
+        var grafico = new GraficoSondaCanvas();
+        int ContarGrafico()
+        {
+            int n = 0;
+            foreach (var g in UnityEngine.UI.GraphicRegistry
+                         .GetGraphicsForCanvas(null!))
+                if (ReferenceEquals(g, grafico))
+                    n++;
+            return n;
+        }
+        UnityEngine.UI.GraphicRegistry.RegisterGraphicForCanvas(null!, grafico);
+        UnityEngine.UI.GraphicRegistry.UnregisterGraphicForCanvas(null!, grafico);
+        UnityEngine.UI.GraphicRegistry.RegisterGraphicForCanvas(null!, grafico);
+        r["registro_grafico_tras_realta"] = ContarGrafico();
+        UnityEngine.UI.GraphicRegistry.UnregisterGraphicForCanvas(null!, grafico);
+        r["registro_grafico_tras_baja"] = ContarGrafico();
+        UnityEngine.UI.GraphicRegistry.RegisterGraphicForCanvas(null!, grafico);
+        r["registro_grafico_realta_tras_limpieza"] = ContarGrafico();
+        UnityEngine.UI.GraphicRegistry.UnregisterGraphicForCanvas(null!, grafico);
+        _ = ContarGrafico();
+
+        // CanvasUpdateRegistry: misma secuencia en las tres colas;
+        // la fase debe reconstruir cada elemento una sola vez.
+        var elementoLayout = new ElementoSondaCanvas();
+        var elementoGrafico = new ElementoSondaCanvas();
+        var graficoSucio = new GraficoSondaCanvas();
+        UnityEngine.UI.CanvasUpdateRegistry
+            .RegisterCanvasElementForLayoutRebuild(elementoLayout);
+        UnityEngine.UI.CanvasUpdateRegistry
+            .UnRegisterCanvasElementForRebuild(elementoLayout);
+        UnityEngine.UI.CanvasUpdateRegistry
+            .RegisterCanvasElementForLayoutRebuild(elementoLayout);
+        UnityEngine.UI.CanvasUpdateRegistry
+            .RegisterCanvasElementForGraphicRebuild(elementoGrafico);
+        UnityEngine.UI.CanvasUpdateRegistry
+            .UnRegisterCanvasElementForRebuild(elementoGrafico);
+        UnityEngine.UI.CanvasUpdateRegistry
+            .RegisterCanvasElementForGraphicRebuild(elementoGrafico);
+        graficoSucio.SetVerticesDirty();
+        UnityEngine.UI.CanvasUpdateRegistry
+            .UnRegisterCanvasElementForRebuild(graficoSucio);
+        graficoSucio.SetVerticesDirty();
+        UnityEngine.UI.CanvasUpdateRegistry.instance.EjecutarFaseCanvas(false);
+        r["rebuild_layout_tras_realta"] = elementoLayout.RebuildLayout;
+        r["rebuild_grafico_tras_realta"] = elementoGrafico.RebuildPreRender;
+        r["rebuild_sucio_tras_realta"] = graficoSucio.Reconstrucciones;
+
+        // Colecciones vivas: null se rellena, presente no se pisa.
+        var existente = UnityEngine.GameObject.GetOrCreate(suelta, "SondaSueltaDdol");
+        var anidadaViva = new AnidadaSondaColecciones { dentro = null, valor = 7 };
+        var objetivo = new ObjetivoSondaColecciones
+        {
+            refs = new UnityEngine.GameObject?[] { existente, null, null },
+            lista = new List<UnityEngine.GameObject?> { null, existente },
+            anidadas = new AnidadaSondaColecciones?[] { anidadaViva, null },
+            identidad = "viva",
+        };
+        string sobre = "{\"identidad\":\"autorada\","
+            + "\"refs\":[{\"$ref\":{\"entity\":" + hijo + "}},"
+            + "{\"$ref\":{\"entity\":" + raiz + "}},null],"
+            + "\"lista\":[{\"$ref\":{\"entity\":" + raiz + "}},"
+            + "{\"$ref\":{\"entity\":" + hijo + "}}],"
+            + "\"anidadas\":[{\"dentro\":{\"$ref\":{\"entity\":" + hijo
+            + "}},\"valor\":99},"
+            + "{\"dentro\":{\"$ref\":{\"entity\":" + raiz
+            + "}},\"valor\":5}]}";
+        using var doc = JsonDocument.Parse(sobre);
+        Hosting.SerializedFields.ApplySoloReferenciasNulas(
+            objetivo, doc.RootElement, (_, _) => { });
+        r["refs0_misma_identidad"] = ReferenceEquals(objetivo.refs[0], existente);
+        r["refs1_entidad"] = (long)(objetivo.refs[1]?.EntityId ?? 0);
+        r["refs2_sigue_nula"] = objetivo.refs[2] is null;
+        r["lista0_entidad"] = (long)(objetivo.lista[0]?.EntityId ?? 0);
+        r["lista1_misma_identidad"] = ReferenceEquals(objetivo.lista[1], existente);
+        r["anidada0_misma_identidad"] =
+            ReferenceEquals(objetivo.anidadas[0], anidadaViva);
+        r["anidada0_dentro_entidad"] =
+            (long)(objetivo.anidadas[0]?.dentro?.EntityId ?? 0);
+        r["anidada0_valor_vivo"] = objetivo.anidadas[0]?.valor ?? -1;
+        r["anidada1_valor"] = objetivo.anidadas[1]?.valor ?? -1;
+        r["anidada1_dentro_entidad"] =
+            (long)(objetivo.anidadas[1]?.dentro?.EntityId ?? 0);
+        r["identidad_viva"] = objetivo.identidad;
+    }
+
     /// <summary>
     /// Export opcional (sonda E2E Canvas/DDOL): acciones
     /// idempotentes (el protocolo de búfer invoca dos veces):
@@ -8860,6 +9183,11 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                         .UnRegisterCanvasElementForRebuild(_sondaElementoGrafico);
                     _sondaPreparada = false;
                     _sondaLegacyHecha = false;
+                    _sondaIdempotenciaHecha = false;
+                    break;
+                case 5 when !_sondaIdempotenciaHecha:
+                    _sondaIdempotenciaHecha = true;
+                    EjecutarSondaIdempotencia(raiz, hijo, suelta);
                     break;
                 case 4 when !_sondaLegacyHecha:
                     // Simula DLL nueva + motor anterior: nadie anunció
@@ -8892,6 +9220,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["grafico_completado"] = _sondaElementoGrafico.GraficoCompletado,
                     ["fallos_ultima_fase"] =
                         UnityEngine.UI.CanvasUpdateRegistry.UltimosFallosFase,
+                    ["idempotencia"] = _sondaIdempotencia,
                     ["ddol_raiz"] = UnityEngine.Object.IsDontDestroyOnLoad(goRaiz),
                     ["ddol_hijo"] = UnityEngine.Object.IsDontDestroyOnLoad(goHijo),
                     ["ddol_hijo_componente"] =
@@ -8903,6 +9232,45 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         catch (Exception ex)
         {
             Log(4, $"CanvasDdolProbe falló: {ex.Message}");
+            return -3;
+        }
+    }
+
+    /// <summary>
+    /// Export opcional (sonda E2E Stop/teardown): JSON con los
+    /// contadores reales de SondaStopTeardown (Awake/OnDisable/
+    /// OnDestroy entregados y búsquedas sin resultado) e instancias
+    /// vivas en el registro. Solo lee: idempotente ante la doble
+    /// invocación del protocolo de búfer. Sin GLASS_STOP_PROBE=1
+    /// devuelve -3 sin tocar nada.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "StopTeardownProbe")]
+    public static int StopTeardownProbe(IntPtr bufer, int capacidad)
+    {
+        try
+        {
+            if (Environment.GetEnvironmentVariable("GLASS_STOP_PROBE") != "1")
+                return -3;
+            int vivas;
+            lock (_sync)
+            {
+                vivas = _instances.Count;
+            }
+            string json = System.Text.Json.JsonSerializer.Serialize(
+                new Dictionary<string, object?>
+                {
+                    ["awake"] = Scripts.SondaStopTeardown.AwakeCount,
+                    ["on_disable"] = Scripts.SondaStopTeardown.OnDisableCount,
+                    ["on_destroy"] = Scripts.SondaStopTeardown.OnDestroyCount,
+                    ["busquedas_sin_resultado"] =
+                        Scripts.SondaStopTeardown.BusquedasSinResultado,
+                    ["vivas"] = vivas,
+                });
+            return EscribirUtf8EnBufer(json, bufer, capacidad);
+        }
+        catch (Exception ex)
+        {
+            Log(4, $"StopTeardownProbe falló: {ex.Message}");
             return -3;
         }
     }
@@ -9032,6 +9400,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["vector_hash_z"] = r.VectorHashZ,
                     ["cursor_modo"] = r.CursorModo,
                     ["cursor_visible"] = r.CursorVisible,
+                    ["hud_contents"] = r.HudContents,
+                    ["hud_foraneo"] = r.HudForaneo,
+                    ["awake_vio_contents"] = r.AwakeVioContents,
                 });
             return EscribirUtf8EnBufer(json, bufer, capacidad);
         }
@@ -9170,6 +9541,15 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         bool todo = supervivientes is null;
         int totalDestruidos = 0;
         int fallidos = 0;
+        // Perfil por fase del teardown (Stop/cambio de escena corre
+        // síncrono en el hilo principal): sin esto, un Stop de
+        // minutos en campo no dice si el tiempo va en recoger
+        // condenados, en los OnDisable/OnDestroy del usuario o en
+        // la limpieza de registros. Se acumula entre pasadas y se
+        // loguea al final con los conteos.
+        var relojTeardown = System.Diagnostics.Stopwatch.StartNew();
+        double msFoto = 0, msOnDisable = 0, msOnDestroy = 0, msLimpieza = 0;
+        int pasadasTeardown = 0;
         EntrarTeardown();
         try
         {
@@ -9184,6 +9564,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
 
             for (int pasada = 0; pasada < MaxPasadasTeardown; pasada++)
             {
+                pasadasTeardown++;
+                long tFoto = System.Diagnostics.Stopwatch.GetTimestamp();
                 // Supervivientes efectivos: los pedidos más las
                 // entidades ya selladas con la generación nueva.
                 HashSet<ulong>? efectivos = null;
@@ -9307,6 +9689,11 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 }
                 foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host in hostsCondenados)
                 {
+                    // El wrapper del huésped ya se escaneó arriba si
+                    // estaba en el mapa de entidades condenado; solo
+                    // falta el huésped cuyo wrapper no está en el mapa.
+                    if (wrappersCondenados.ContainsKey(host.EntityId))
+                        continue;
                     UnityEngine.GameObject? goHost = host.Wrapped.gameObject;
                     if (goHost is null)
                         continue;
@@ -9336,6 +9723,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 }
                 destruidosPasada += codigoCondenado.Count;
 
+                msFoto += MsDesde(tFoto);
+                long tOnDisable = System.Diagnostics.Stopwatch.GetTimestamp();
                 // --- Fase 1: OnDisable de todos los condenados ---
                 foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host in hostsCondenados)
                 {
@@ -9359,6 +9748,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 foreach (UnityEngine.MonoBehaviour mb in codigoCondenado)
                     GlassEngine.Core.Hosting.CicloVidaCodigo.EntregarOnDisableEnBloque(mb);
 
+                msOnDisable += MsDesde(tOnDisable);
+                long tOnDestroy = System.Diagnostics.Stopwatch.GetTimestamp();
                 // --- Fase 2: OnDestroy de todos los condenados ---
                 foreach (GlassEngine.Core.Hosting.MonoBehaviourHost host in hostsCondenados)
                 {
@@ -9383,6 +9774,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 foreach (UnityEngine.MonoBehaviour mb in codigoCondenado)
                     GlassEngine.Core.Hosting.CicloVidaCodigo.DestruirEnBloque(mb);
 
+                msOnDestroy += MsDesde(tOnDestroy);
+                long tLimpieza = System.Diagnostics.Stopwatch.GetTimestamp();
                 totalDestruidos += destruidosPasada;
 
                 // --- Limpieza en bloque (sin Remove por objeto) ---
@@ -9428,6 +9821,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 GlassEngine.Core.Hosting.ScriptInspect.PurgarEntidades(
                     entidadesCondenadas, supervivientesCache);
 
+                msLimpieza += MsDesde(tLimpieza);
                 if (todo)
                 {
                     bool registrosVacios;
@@ -9473,6 +9867,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                 }
             }
 
+            Log(2, $"Teardown/purga: {totalDestruidos} destruidos en {relojTeardown.Elapsed.TotalMilliseconds:F1} ms (foto {msFoto:F1} ms, OnDisable {msOnDisable:F1} ms, OnDestroy {msOnDestroy:F1} ms, limpieza {msLimpieza:F1} ms, {pasadasTeardown} pasada(s), todo={(todo ? "sí" : "no")}).");
             return (totalDestruidos, fallidos);
         }
         finally
@@ -9480,6 +9875,10 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             SalirTeardown();
         }
     }
+
+    private static double MsDesde(long t0)
+        => (System.Diagnostics.Stopwatch.GetTimestamp() - t0)
+            * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
     // Punto de entrada del clic de botón del Canvas: Rust (glass_scripting)
     // lo resuelve de forma tolerante — un ensamblado sin este método arranca

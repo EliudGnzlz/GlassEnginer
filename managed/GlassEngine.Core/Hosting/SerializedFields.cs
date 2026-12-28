@@ -64,6 +64,34 @@ internal static class SerializedFields
     /// </summary>
     public static void Apply(object target, JsonElement fields, Action<string, string> warnOnce,
         Func<JsonElement, Type, object?>? resolverReferencias)
+        => ApplyNucleo(target, fields, warnOnce, resolverReferencias,
+            soloReferenciasNulas: false);
+
+    /// <summary>
+    /// Reaplicación del sobre ya aplicado una vez (reconciliación):
+    /// en Unity los datos serializados se deserializan UNA vez, antes
+    /// de que ningún código de usuario observe la instancia, y nunca
+    /// se vuelven a volcar sobre una instancia viva. Aquí la segunda
+    /// pasada existe solo para resolver referencias que en la primera
+    /// aún no existían (componentes de un prefab materializado en la
+    /// reconciliación): rellena únicamente miembros de referencia que
+    /// siguen a null (y fusiona los oyentes persistentes de un
+    /// UnityEvent, como ya hacía la primera pasada). Jamás pisa un
+    /// valor ya presente: un objeto inactivo de un pool puede haber
+    /// corrido su Initialise manual antes de su Awake diferido y
+    /// haber fijado su identidad/clave de runtime; reaplicar el sobre
+    /// entero la devolvía a la autorada y la siguiente Initialise
+    /// intentaba cambiarla otra vez («Cannot change an objects
+    /// serialization key once it has been set») reentrando en la
+    /// jerarquía hasta agotar la pila (DemoFacility .142).
+    /// </summary>
+    public static void ApplySoloReferenciasNulas(object target, JsonElement fields,
+        Action<string, string> warnOnce)
+        => ApplyNucleo(target, fields, warnOnce, resolverReferencias: null,
+            soloReferenciasNulas: true);
+
+    private static void ApplyNucleo(object target, JsonElement fields, Action<string, string> warnOnce,
+        Func<JsonElement, Type, object?>? resolverReferencias, bool soloReferenciasNulas)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(warnOnce);
@@ -77,11 +105,121 @@ internal static class SerializedFields
         pila.Push(new Dictionary<long, object>());
         try
         {
-            AplicarMiembros(target, fields, warnOnce, resolverReferencias);
+            AplicarMiembros(target, fields, warnOnce, resolverReferencias,
+                soloReferenciasNulas);
         }
         finally
         {
             pila.Pop();
+        }
+    }
+
+    /// <summary>
+    /// True si el miembro puede rellenarse por dentro en la
+    /// reaplicación solo-referencias-nulas: clase serializable
+    /// anidada (no Object de Unity, no colección, no string) con
+    /// objeto JSON. Se recursa sobre la instancia viva sin
+    /// sustituirla, rellenando solo sus referencias a null.
+    /// </summary>
+    private static bool EsAnidadaRellenable(Type tipo, JsonElement valor)
+        => valor.ValueKind == JsonValueKind.Object
+           && !valor.TryGetProperty("$ref", out _)
+           && !valor.TryGetProperty("rid", out _)
+           && !tipo.IsValueType
+           && tipo != typeof(string)
+           && !typeof(UnityEngine.Object).IsAssignableFrom(tipo)
+           && !typeof(System.Collections.IEnumerable).IsAssignableFrom(tipo)
+           && !typeof(Delegate).IsAssignableFrom(tipo);
+
+
+    /// <summary>
+    /// Reaplicación solo-referencias-nulas sobre una colección ya
+    /// existente (array o List&lt;&gt;): la colección viva es estado
+    /// (identidad y elementos ya presentes no se pisan jamás), pero
+    /// sus elementos a null sí se rellenan desde el sobre —una
+    /// referencia dentro de un array/lista que en la primera pasada
+    /// aún no existía quedaba null para siempre porque
+    /// <see cref="EsAnidadaRellenable"/> excluye IEnumerable—.
+    /// Elemento anidado presente: se rellena por dentro, como la
+    /// clase anidada suelta (incluido el `data` de un sobre
+    /// [SerializeReference] ya instanciado). Colección dentro de
+    /// colección: recursión con las mismas reglas. Solo hasta la
+    /// longitud viva: no se resucitan elementos que el código
+    /// quitó ni se alarga la colección.
+    /// </summary>
+    private static void RellenarColeccionExistente(object actual, Type tipo,
+        JsonElement valor, Action<string, string> warnOnce,
+        Func<JsonElement, Type, object?>? resolverReferencias)
+    {
+        if (valor.ValueKind != JsonValueKind.Array || actual is not IList lista)
+            return;
+        Type? elemento = tipo.IsArray
+            ? tipo.GetElementType()
+            : EsLista(tipo, out Type elementoLista) ? elementoLista : null;
+        if (elemento is null)
+            return;
+        int n = Math.Min(lista.Count, valor.GetArrayLength());
+        for (int i = 0; i < n; i++)
+        {
+            JsonElement item = valor[i];
+            object? elem = lista[i];
+            if (elem is null)
+            {
+                if (item.ValueKind == JsonValueKind.Null)
+                    continue;
+                try
+                {
+                    Type destino = Nullable.GetUnderlyingType(elemento) ?? elemento;
+                    object? convertido = Convertir(item, destino, warnOnce,
+                        resolverReferencias);
+                    if (convertido is not null)
+                        lista[i] = convertido;
+                }
+                catch (Exception ex)
+                {
+                    warnOnce($"fields|coleccion|{elemento.FullName}|{i}",
+                        $"campos serializados: elemento {i} de {tipo.Name} ({elemento.Name}) no admite el valor JSON {item.ValueKind}: {ex.Message}; se deja en null");
+                }
+                continue;
+            }
+            if (elem is UnityEventBase eventoExistente
+                && item.ValueKind == JsonValueKind.Object)
+            {
+                // Como el campo UnityEvent suelto: fusionar los
+                // persistentes sin sustituir la instancia viva.
+                try
+                {
+                    if (Convertir(item, elemento, warnOnce, resolverReferencias)
+                            is UnityEventBase nuevo
+                        && !ReferenceEquals(nuevo, eventoExistente))
+                    {
+                        eventoExistente.Persistentes.Clear();
+                        eventoExistente.Persistentes.AddRange(nuevo.Persistentes);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    warnOnce($"fields|coleccion|{elemento.FullName}|{i}",
+                        $"campos serializados: elemento {i} de {tipo.Name} ({elemento.Name}) no admite el valor JSON {item.ValueKind}: {ex.Message}; se ignora");
+                }
+            }
+            else if (EsSobreReferenciado(item, out _, out _, out _, out _,
+                         out JsonElement datos)
+                     && datos.ValueKind == JsonValueKind.Object)
+            {
+                AplicarMiembros(elem, datos, warnOnce, resolverReferencias,
+                    soloReferenciasNulas: true);
+            }
+            else if (EsAnidadaRellenable(elemento, item))
+            {
+                AplicarMiembros(elem, item, warnOnce, resolverReferencias,
+                    soloReferenciasNulas: true);
+            }
+            else if (elemento.IsArray || EsLista(elemento, out _))
+            {
+                RellenarColeccionExistente(elem, elemento, item, warnOnce,
+                    resolverReferencias);
+            }
         }
     }
 
@@ -234,7 +372,8 @@ internal static class SerializedFields
     }
 
     private static void AplicarMiembros(object destino, JsonElement miembros, Action<string, string> warnOnce,
-        Func<JsonElement, Type, object?>? resolverReferencias = null)
+        Func<JsonElement, Type, object?>? resolverReferencias = null,
+        bool soloReferenciasNulas = false)
     {
         Type tipo = destino.GetType();
         string nombreTipo = tipo.FullName ?? tipo.Name;
@@ -269,7 +408,7 @@ internal static class SerializedFields
                 // este puente, 330 campos reales de NeoFPS se
                 // ignoraban y el control nacía con defaults.
                 if (AplicarPorPropiedad(destino, tipo, nombre, propiedad.Value,
-                        warnOnce, resolverReferencias))
+                        warnOnce, resolverReferencias, soloReferenciasNulas))
                     continue;
 
                 // Campos desconocidos: tabla lateral para no perder el dato
@@ -289,9 +428,31 @@ internal static class SerializedFields
                 continue;
             }
 
+            // Reaplicación solo-referencias-nulas: un miembro ya
+            // presente es estado vivo (posiblemente fijado por código
+            // de usuario antes del Awake diferido, p. ej. la clave de
+            // identidad de un objeto de pool) y no se pisa jamás. La
+            // clase anidada se rellena por dentro; el UnityEvent se
+            // fusiona abajo; el resto se salta sin convertir (convertir
+            // un $ref materializaría prefabs para nada).
+            object? actual = soloReferenciasNulas ? campo.GetValue(destino) : null;
+            if (soloReferenciasNulas && actual is not null
+                && actual is not UnityEventBase)
+            {
+                if (EsAnidadaRellenable(campo.FieldType, propiedad.Value))
+                    AplicarMiembros(actual, propiedad.Value, warnOnce,
+                        resolverReferencias, soloReferenciasNulas: true);
+                else
+                    RellenarColeccionExistente(actual, campo.FieldType,
+                        propiedad.Value, warnOnce, resolverReferencias);
+                continue;
+            }
+
             try
             {
                 object? convertido = Convertir(propiedad.Value, campo.FieldType, warnOnce, resolverReferencias);
+                if (soloReferenciasNulas && convertido is null)
+                    continue;
                 // UnityEvent: en Unity el campo serializado ES la
                 // instancia viva; reaplicar el sobre (reconciliación
                 // tras materializar en el acto) no puede sustituirla
@@ -324,14 +485,15 @@ internal static class SerializedFields
     // miembro existe (aunque la conversión avise y se ignore).
     private static bool AplicarPorPropiedad(object destino, Type tipo, string nombre,
         JsonElement valor, Action<string, string> warnOnce,
-        Func<JsonElement, Type, object?>? resolverReferencias)
+        Func<JsonElement, Type, object?>? resolverReferencias,
+        bool soloReferenciasNulas = false)
     {
         if (!nombre.StartsWith("m_", StringComparison.Ordinal) || nombre.Length <= 2)
         {
             // Propiedad exacta (AnimationTriggers.normalTrigger,
             // RectOffset.left): tipos serializables de la fachada
             // exponen propiedades, no campos.
-            return AplicarPropiedadExacta(destino, tipo, nombre, valor, warnOnce, resolverReferencias);
+            return AplicarPropiedadExacta(destino, tipo, nombre, valor, warnOnce, resolverReferencias, soloReferenciasNulas);
         }
         string resto = nombre[2..];
         // m_UVRect -> uvRect (sigla inicial en minúsculas salvo la
@@ -363,10 +525,24 @@ internal static class SerializedFields
         }
         try
         {
-            object? convertido = Convertir(valor, tipoMiembro, warnOnce, resolverReferencias);
             object? existente = propiedad is not null
                 ? propiedad.GetValue(destino)
                 : campoPublico!.GetValue(destino);
+            // Solo-referencias-nulas: miembro presente = estado vivo.
+            if (soloReferenciasNulas && existente is not null
+                && existente is not UnityEventBase)
+            {
+                if (EsAnidadaRellenable(tipoMiembro, valor))
+                    AplicarMiembros(existente, valor, warnOnce,
+                        resolverReferencias, soloReferenciasNulas: true);
+                else
+                    RellenarColeccionExistente(existente, tipoMiembro,
+                        valor, warnOnce, resolverReferencias);
+                return true;
+            }
+            object? convertido = Convertir(valor, tipoMiembro, warnOnce, resolverReferencias);
+            if (soloReferenciasNulas && convertido is null)
+                return true;
             if (convertido is UnityEventBase nuevo
                 && existente is UnityEventBase eventoExistente
                 && !ReferenceEquals(nuevo, eventoExistente))
@@ -396,7 +572,8 @@ internal static class SerializedFields
 
     private static bool AplicarPropiedadExacta(object destino, Type tipo, string nombre,
         JsonElement valor, Action<string, string> warnOnce,
-        Func<JsonElement, Type, object?>? resolverReferencias)
+        Func<JsonElement, Type, object?>? resolverReferencias,
+        bool soloReferenciasNulas = false)
     {
         PropertyInfo? propiedad = null;
         for (Type? nivel = tipo; nivel is not null && propiedad is null; nivel = nivel.BaseType)
@@ -414,8 +591,23 @@ internal static class SerializedFields
         }
         try
         {
-            propiedad.SetValue(destino,
-                Convertir(valor, propiedad.PropertyType, warnOnce, resolverReferencias));
+            object? existente = soloReferenciasNulas
+                ? propiedad.GetValue(destino)
+                : null;
+            if (soloReferenciasNulas && existente is not null)
+            {
+                if (EsAnidadaRellenable(propiedad.PropertyType, valor))
+                    AplicarMiembros(existente, valor, warnOnce,
+                        resolverReferencias, soloReferenciasNulas: true);
+                else
+                    RellenarColeccionExistente(existente, propiedad.PropertyType,
+                        valor, warnOnce, resolverReferencias);
+                return true;
+            }
+            object? convertido = Convertir(valor, propiedad.PropertyType, warnOnce, resolverReferencias);
+            if (soloReferenciasNulas && convertido is null)
+                return true;
+            propiedad.SetValue(destino, convertido);
         }
         catch (Exception ex)
         {
@@ -461,6 +653,7 @@ internal static class SerializedFields
         string camel = char.ToLowerInvariant(resto[0]) + resto[1..];
         string[] candidatos =
         {
+            nombre,
             $"<{camel}>k__BackingField",
             $"m_{camel}",
             $"_{camel}",
@@ -499,10 +692,30 @@ internal static class SerializedFields
             {
                 if (campo.IsInitOnly || campo.IsDefined(typeof(NonSerializedAttribute), inherit: false))
                     continue;
-                if (campo.IsPublic || campo.IsDefined(typeof(SerializeField), inherit: false))
+                // [SerializeField] por identidad O por nombre: un
+                // campo privado heredado de una base precompilada
+                // (DLL de asmdef/paquete) trae el atributo de la
+                // copia de UnityEngine de ESA asamblea; exigir la
+                // identidad de la fachada lo declaraba desconocido
+                // (m_Contents de un contador HUD, .142) y el campo
+                // nacía null aunque Unity lo serializó.
+                if (campo.IsPublic || TieneSerializeField(campo))
                     yield return campo;
             }
         }
+    }
+
+    private static bool TieneSerializeField(FieldInfo campo)
+    {
+        if (campo.IsDefined(typeof(SerializeField), inherit: false))
+            return true;
+        foreach (CustomAttributeData atributo in campo.CustomAttributes)
+        {
+            string nombre = atributo.AttributeType.Name;
+            if (nombre is "SerializeField" or "SerializeFieldAttribute")
+                return true;
+        }
+        return false;
     }
 
     // null si el tipo es convertible; si no, la razón.

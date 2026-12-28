@@ -96,9 +96,11 @@ namespace UnityEngine.UI
             if (eventData is null || resultAppendList is null) return;
             Vector2 punto = eventData.position;
             Vector2 centro = new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
-            for (int i = Graphic.Registro.Count - 1; i >= 0; i--)
+            int i = Graphic.Registro.Count;
+            for (var nodo = Graphic.Registro.Last; nodo is not null; nodo = nodo.Previous)
             {
-                var g = Graphic.Registro[i];
+                i--;
+                var g = nodo.Value;
                 if (g is null || !g.raycastTarget || g.gameObject is null
                     || !g.gameObject.activeInHierarchy)
                     continue;

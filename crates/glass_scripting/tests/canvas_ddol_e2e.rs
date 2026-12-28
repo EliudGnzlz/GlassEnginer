@@ -282,6 +282,33 @@ fn e2e_fase_canvas_en_edit_y_consulta_ddol() {
     let v = sonda(&mut host, 1, raiz, hijo, suelta);
     assert!(bandera(&v, "fase_anunciada"), "la fase real re-anuncia: {v}");
 
+    // --- Idempotencia de registros + colecciones (.142 peces) ---
+    // Register→Unregister→Register antes de leer/drenar no duplica
+    // en GraphicRegistry ni en las tres colas de
+    // CanvasUpdateRegistry, y la reaplicación solo-referencias-
+    // nulas rellena los elementos null de arrays/listas vivos sin
+    // pisar los presentes ni su identidad (acción 5 de la sonda,
+    // conteos medidos en C#).
+    let v = sonda(&mut host, 5, raiz, hijo, suelta);
+    let idem = &v["idempotencia"];
+    assert_eq!(conteo(idem, "registro_grafico_tras_realta"), 1, "una copia tras re-alta: {idem}");
+    assert_eq!(conteo(idem, "registro_grafico_tras_baja"), 0, "baja efectiva: {idem}");
+    assert_eq!(conteo(idem, "registro_grafico_realta_tras_limpieza"), 1, "re-alta tras limpieza entra: {idem}");
+    assert_eq!(conteo(idem, "rebuild_layout_tras_realta"), 1, "layout una vez: {idem}");
+    assert_eq!(conteo(idem, "rebuild_grafico_tras_realta"), 1, "gráfico una vez: {idem}");
+    assert_eq!(conteo(idem, "rebuild_sucio_tras_realta"), 1, "sucio una vez: {idem}");
+    assert!(bandera(idem, "refs0_misma_identidad"), "refs[0] presente no se pisa: {idem}");
+    assert_eq!(conteo(idem, "refs1_entidad"), raiz as i64, "refs[1] null rellenado: {idem}");
+    assert!(bandera(idem, "refs2_sigue_nula"), "refs[2] null del sobre sigue null: {idem}");
+    assert_eq!(conteo(idem, "lista0_entidad"), raiz as i64, "lista[0] null rellenado: {idem}");
+    assert!(bandera(idem, "lista1_misma_identidad"), "lista[1] presente no se pisa: {idem}");
+    assert!(bandera(idem, "anidada0_misma_identidad"), "anidada viva no se sustituye: {idem}");
+    assert_eq!(conteo(idem, "anidada0_dentro_entidad"), hijo as i64, "ref null dentro de elemento anidado: {idem}");
+    assert_eq!(conteo(idem, "anidada0_valor_vivo"), 7, "valor vivo no pisado por el sobre: {idem}");
+    assert_eq!(conteo(idem, "anidada1_valor"), 5, "elemento null creado desde el sobre: {idem}");
+    assert_eq!(conteo(idem, "anidada1_dentro_entidad"), raiz as i64, "ref del elemento creado: {idem}");
+    assert_eq!(idem["identidad_viva"].as_str(), Some("viva"), "identidad viva intacta: {idem}");
+
     // Limpiar la sonda (desuscribir/desregistrar) y el puente.
     let v = sonda(&mut host, 3, raiz, hijo, suelta);
     assert!(!bandera(&v, "preparada"), "sonda limpia al final: {v}");

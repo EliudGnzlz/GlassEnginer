@@ -30,7 +30,23 @@ internal static class CicloVidaCodigo
     private static readonly List<MonoBehaviour> s_startPendientes = new();
 
     // Componentes de código despiertos y vivos (tick + corrutinas).
-    private static readonly List<MonoBehaviour> s_vivos = new();
+    // Enlazada con nodo en cada componente: Destroy uno a uno en
+    // teardown es O(1) por componente, no O(n) de List.Remove.
+    private static readonly LinkedList<MonoBehaviour> s_vivos = new();
+
+    private static void RegistrarVivo(MonoBehaviour mb)
+    {
+        if (mb._nodoVivo is null)
+            mb._nodoVivo = s_vivos.AddLast(mb);
+    }
+
+    private static void QuitarVivo(MonoBehaviour mb)
+    {
+        LinkedListNode<MonoBehaviour>? nodo = mb._nodoVivo;
+        if (nodo is not null && nodo.List is not null)
+            s_vivos.Remove(nodo);
+        mb._nodoVivo = null;
+    }
 
     // Añadidos fuera de Play (p. ej. proxies de managers creados por
     // [RuntimeInitializeOnLoadMethod] al cargar la escena en Edit):
@@ -39,6 +55,23 @@ internal static class CicloVidaCodigo
     // para siempre y, p. ej., un InputActionAsset nunca se habilitaba.
     // Se despiertan en el primer BeginFrame de Play si están activos.
     private static readonly List<MonoBehaviour> s_pendientesSinJugar = new();
+
+    // Espejo para Contains/Remove O(1) de la cola anterior (sin él,
+    // añadir miles de componentes fuera de Play era O(n²)).
+    private static readonly HashSet<MonoBehaviour> s_pendientesSet =
+        new(ReferenceEqualityComparer.Instance);
+
+    private static void AgregarPendienteSinJugar(MonoBehaviour mb)
+    {
+        if (s_pendientesSet.Add(mb))
+            s_pendientesSinJugar.Add(mb);
+    }
+
+    private static void QuitarPendienteSinJugar(MonoBehaviour mb)
+    {
+        if (s_pendientesSet.Remove(mb))
+            s_pendientesSinJugar.Remove(mb);
+    }
 
     private const int MaxProfundidad = 64;
 
@@ -64,8 +97,7 @@ internal static class CicloVidaCodigo
             return;
         if (!Application.isPlaying)
         {
-            if (!s_pendientesSinJugar.Contains(mb))
-                s_pendientesSinJugar.Add(mb);
+            AgregarPendienteSinJugar(mb);
             return;
         }
         if (ActivoEnJerarquia(mb.gameObject))
@@ -84,14 +116,15 @@ internal static class CicloVidaCodigo
             return;
         var foto = new List<MonoBehaviour>(s_pendientesSinJugar);
         s_pendientesSinJugar.Clear();
+        s_pendientesSet.Clear();
         foreach (MonoBehaviour mb in foto)
         {
             if (mb.Destruido || mb._cicloDestruido || mb._cicloAwake || mb.Host is not null)
                 continue;
             if (ActivoEnJerarquia(mb.gameObject))
                 Despertar(mb);
-            else if (!s_pendientesSinJugar.Contains(mb))
-                s_pendientesSinJugar.Add(mb);
+            else
+                AgregarPendienteSinJugar(mb);
         }
     }
 
@@ -146,7 +179,7 @@ internal static class CicloVidaCodigo
             return;
         if (!Application.isPlaying || !ActivoEnJerarquia(mb.gameObject))
             return;
-        s_pendientesSinJugar.Remove(mb);
+        QuitarPendienteSinJugar(mb);
         Despertar(mb);
     }
 
@@ -221,7 +254,7 @@ internal static class CicloVidaCodigo
         mb._cicloDestruido = true;
         mb._cicloStart = false;
         mb._corrutinasCodigo?.StopAll();
-        s_vivos.Remove(mb);
+        QuitarVivo(mb);
 
         if (mb._cicloEnableEntregado)
             EntregarOnDisable(mb);
@@ -337,7 +370,12 @@ internal static class CicloVidaCodigo
     {
         var vistos = new HashSet<MonoBehaviour>(ReferenceEqualityComparer.Instance);
         var foto = new List<MonoBehaviour>();
-        foreach (List<MonoBehaviour> lista in new[] { s_vivos, s_startPendientes, s_pendientesSinJugar })
+        foreach (MonoBehaviour mb in s_vivos)
+        {
+            if (vistos.Add(mb))
+                foto.Add(mb);
+        }
+        foreach (List<MonoBehaviour> lista in new[] { s_startPendientes, s_pendientesSinJugar })
         {
             foreach (MonoBehaviour mb in lista)
             {
@@ -360,7 +398,7 @@ internal static class CicloVidaCodigo
 
     /// <summary>
     /// Fase 2 del teardown/purga para código: como
-    /// <see cref="AlDestruirComponente"/> pero SIN s_vivos.Remove
+    /// <see cref="AlDestruirComponente"/> pero SIN quitarlo de s_vivos
     /// por objeto; el llamante limpia las listas en bloque tras la
     /// pasada. OnDestroy mágico siempre una vez, aunque nunca
     /// despertara (mismo criterio que AlDestruirComponente).
@@ -404,19 +442,25 @@ internal static class CicloVidaCodigo
                 return;
             }
         }
-        s_vivos.RemoveAll(condenados.Contains);
+        foreach (MonoBehaviour mb in condenados)
+            QuitarVivo(mb);
         s_startPendientes.RemoveAll(condenados.Contains);
         s_pendientesSinJugar.RemoveAll(condenados.Contains);
+        s_pendientesSet.RemoveWhere(condenados.Contains);
     }
 
     /// <summary>Reset entre sesiones de Play: sin vivos ni Start pendientes.</summary>
     internal static void Reset()
     {
         foreach (MonoBehaviour mb in s_vivos)
+        {
             mb._corrutinasCodigo?.StopAll();
+            mb._nodoVivo = null;
+        }
         s_vivos.Clear();
         s_startPendientes.Clear();
         s_pendientesSinJugar.Clear();
+        s_pendientesSet.Clear();
     }
 
     private static void Despertar(MonoBehaviour mb)
@@ -427,8 +471,7 @@ internal static class CicloVidaCodigo
         // Marcar antes de Awake: puede AddComponent/SetActive/Destroy.
         mb._cicloAwake = true;
         mb._corrutinasCodigo ??= new CoroutineScheduler(mb);
-        if (!s_vivos.Contains(mb))
-            s_vivos.Add(mb);
+        RegistrarVivo(mb);
         MagicMethods magia = MagicMethods.For(mb.GetType());
         InvocarSeguro(mb, magia.Awake, "Awake");
         if (mb._cicloDestruido)

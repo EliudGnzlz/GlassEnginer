@@ -826,6 +826,11 @@ type LayoutDoradoProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// del bloque abiertos (grafo/arma SerializeReference, vector
 /// Animator, cursor). Solo responde con GLASS_ABIERTOS=1. Opcional.
 type AbiertosProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
+/// StopTeardownProbe(búfer, capacidad) -> i32: JSON de la sonda E2E
+/// de Stop/teardown (contadores Awake/OnDisable/OnDestroy de
+/// SondaStopTeardown). Solo responde con GLASS_STOP_PROBE=1.
+/// Opcional.
+type StopTeardownProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// SmbProbeRun(búfer, capacidad) -> i32: JSON de la sonda E2E de
 /// StateMachineBehaviour. Solo responde con GLASS_SMB=1. Opcional.
 type SmbProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
@@ -972,6 +977,10 @@ type ResetUserStaticsFn = unsafe extern "system" fn() -> i32;
 /// DomainReloadProbe(búfer, capacidad) -> i32: JSON de la sonda
 /// E2E de domain reload (contador/handlers medidos Play->reset->Play).
 type DomainReloadProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
+/// SerializedObjectProbe(búfer, capacidad) -> i32: JSON de la sonda
+/// E2E de objeto serializado (sobre reaplicado sin pisar la clave de
+/// instancia fijada por Initialise; jerarquía recursiva sin ciclo).
+type SerializedObjectProbeFn = unsafe extern "system" fn(*mut u8, i32) -> i32;
 /// Init dedicado del lote de transforms (patrón de la casa: Init
 /// nuevo y separado; nunca se toca un Init existente). Recibe los
 /// dos punteros que C# usará para pedir y devolver el lote completo
@@ -1046,6 +1055,8 @@ pub struct ScriptHost {
     layout_dorado_probe_fn: Option<LayoutDoradoProbeFn>,
     /// Opcional (bloque abiertos): sonda E2E gated por entorno.
     abiertos_probe_fn: Option<AbiertosProbeFn>,
+    /// Opcional (Stop/teardown): sonda E2E gated por entorno.
+    stop_teardown_probe_fn: Option<StopTeardownProbeFn>,
     /// Opcional (StateMachineBehaviour): sonda E2E gated por entorno.
     smb_probe_fn: Option<SmbProbeFn>,
     /// Opcional: fachadas anteriores no exportan el despacho SMB.
@@ -1088,6 +1099,8 @@ pub struct ScriptHost {
     reset_user_statics_fn: Option<ResetUserStaticsFn>,
     /// Opcional (frente 3): sonda E2E de domain reload.
     domain_reload_probe_fn: Option<DomainReloadProbeFn>,
+    /// Opcional (frente DemoFacility .142): sonda de objeto serializado.
+    serialized_object_probe_fn: Option<SerializedObjectProbeFn>,
     active_instances: HashMap<i32, InstanceKey>, // handle -> identidad completa
 }
 
@@ -1174,6 +1187,7 @@ impl ScriptHost {
             canvas_ddol_probe_fn: None,
             layout_dorado_probe_fn: None,
             abiertos_probe_fn: None,
+            stop_teardown_probe_fn: None,
             smb_probe_fn: None,
             state_machine_behaviour_fn: None,
             contact_event_fn: None,
@@ -1197,6 +1211,7 @@ impl ScriptHost {
             run_runtime_init_hooks_fn: None,
             reset_user_statics_fn: None,
             domain_reload_probe_fn: None,
+            serialized_object_probe_fn: None,
             active_instances: HashMap::new(),
         }
     }
@@ -2910,6 +2925,13 @@ impl ScriptHost {
             )
             .ok()
             .map(|f| *f);
+        self.stop_teardown_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<StopTeardownProbeFn>(
+                bridge_type,
+                pdcstr!("StopTeardownProbe"),
+            )
+            .ok()
+            .map(|f| *f);
         self.smb_probe_fn = loader
             .get_function_with_unmanaged_callers_only::<SmbProbeFn>(
                 bridge_type,
@@ -2936,6 +2958,13 @@ impl ScriptHost {
             .get_function_with_unmanaged_callers_only::<DomainReloadProbeFn>(
                 bridge_type,
                 pdcstr!("DomainReloadProbe"),
+            )
+            .ok()
+            .map(|f| *f);
+        self.serialized_object_probe_fn = loader
+            .get_function_with_unmanaged_callers_only::<SerializedObjectProbeFn>(
+                bridge_type,
+                pdcstr!("SerializedObjectProbe"),
             )
             .ok()
             .map(|f| *f);
@@ -3172,6 +3201,15 @@ impl ScriptHost {
         leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 
+    /// JSON de la sonda E2E de objeto serializado (clave de
+    /// instancia estable tras reaplicar el sobre, Initialise
+    /// recursiva sin errores, ciclo de jerarquía rechazado).
+    /// `None` sin export (fachada antigua).
+    pub fn serialized_object_probe(&mut self) -> Option<String> {
+        let f = self.serialized_object_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
+    }
+
     /// Generación vigente que este host sella en los spawns.
     pub fn generacion_vigente(&self) -> u64 {
         self.generacion_vigente
@@ -3400,6 +3438,13 @@ impl ScriptHost {
     /// en C#). `None` sin export o sin GLASS_ABIERTOS=1.
     pub fn abiertos_probe(&mut self) -> Option<String> {
         let f = self.abiertos_probe_fn?;
+        leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
+    }
+
+    /// JSON de la sonda E2E de Stop/teardown (contadores medidos
+    /// en C#). `None` sin export o sin GLASS_STOP_PROBE=1.
+    pub fn stop_teardown_probe(&mut self) -> Option<String> {
+        let f = self.stop_teardown_probe_fn?;
         leer_json_bufer(|buf, cap| unsafe { f(buf, cap) })
     }
 
@@ -4174,6 +4219,7 @@ mod tests_generacion_instancias {
         let mut host = ScriptHost::new();
         assert_eq!(host.reset_user_statics(), None);
         assert_eq!(host.domain_reload_probe(), None);
+        assert_eq!(host.serialized_object_probe(), None);
         // Con export: una llamada y el conteo de campos de la fachada.
         host.reset_user_statics_fn = Some(fake_reset_user_statics);
         let antes = RESET_ESTATICOS_LLAMADAS.load(Ordering::SeqCst);

@@ -2169,11 +2169,14 @@ namespace UnityEngine
             var resultado = new System.Collections.Generic.List<Object>();
             if (type is null) return resultado;
 
-            foreach (var host in MonoBehaviourRegistry.All)
+            // Por el índice de tipos del registro: buscar un tipo
+            // ausente o tardío no barre todos los hosts (en teardown,
+            // cada OnDisable que busca un manager ya destruido
+            // pagaba O(hosts) y el Stop quedaba O(n²)).
+            foreach (var host in MonoBehaviourRegistry.CandidatosPorTipo(type))
             {
                 var w = host?.Wrapped;
                 if (w is null || w.Destruido) continue;
-                if (!type.IsInstanceOfType(w)) continue;
 
                 if (!includeInactive)
                 {
@@ -3160,7 +3163,15 @@ namespace UnityEngine
         {
             get
             {
-                if (SinEntidad) return _padreLocal;
+                // Un emparentado local (padre sin entidad) manda
+                // aunque el hijo sí tenga entidad: antes el getter
+                // leía solo el puente nativo y el hijo aparecía en
+                // los hijos del contenedor pero su `parent` era otro
+                // (o null), así que un Initialise recursivo que baja
+                // por hijos y sube por padres no encontraba a su
+                // contenedor y reentraba.
+                if (_padreLocal is not null) return _padreLocal;
+                if (SinEntidad) return null;
                 ulong pid = RuntimeBridge.GetParent(EntityId);
                 return pid == 0 ? null : GameObject.GetOrCreateConNombreReal(pid).transform;
             }
@@ -3171,6 +3182,18 @@ namespace UnityEngine
 
         public void SetParent(Transform? newParent, bool worldPositionStays)
         {
+            // Unity rechaza emparentar a uno mismo o a un
+            // descendiente: crearía un ciclo y todo recorrido
+            // recursivo de jerarquía (hijos/padres) no terminaría.
+            // La vía nativa ya lo rechazaba en Rust (reparent); la
+            // cadena local no comprobaba nada.
+            if (newParent is not null && newParent.IsChildOf(this))
+            {
+                Debug.LogError(
+                    $"[SetParent] '{gameObject.name}' no puede ser hijo de " +
+                    $"'{newParent.gameObject.name}': es él mismo o un descendiente (ciclo).");
+                return;
+            }
             if (SinEntidad || (newParent is not null && newParent.SinEntidad))
             {
                 // Cadena local: desenganchar del padre anterior y
@@ -3179,6 +3202,10 @@ namespace UnityEngine
                 // rotación/escala del padre: el almacén local no
                 // compone mundo; declarado).
                 Vector3 mundoAntes = position;
+                // Hijo con entidad bajo padre local: soltar el padre
+                // nativo para que una sola jerarquía lo reclame.
+                if (!SinEntidad && RuntimeBridge.GetParent(EntityId) != 0)
+                    RuntimeBridge.SetParent(EntityId, 0);
                 _padreLocal?._hijosLocales.Remove(this);
                 _padreLocal = newParent;
                 if (newParent is not null && !newParent._hijosLocales.Contains(this))
@@ -3191,6 +3218,10 @@ namespace UnityEngine
             if (!worldPositionStays)
             {
                 RuntimeBridge.SetParent(EntityId, pid);
+                // La jerarquía nativa manda ahora: fuera el enlace
+                // local anterior o `parent` seguiría devolviéndolo.
+                _padreLocal?._hijosLocales.Remove(this);
+                _padreLocal = null;
                 return;
             }
             // Conservar el mundo: capturar el mundo por el puente,
@@ -3204,6 +3235,8 @@ namespace UnityEngine
             Vector3 wScale = lossyScale;
             if (RuntimeBridge.SetParent(EntityId, pid) != 0)
                 return;
+            _padreLocal?._hijosLocales.Remove(this);
+            _padreLocal = null;
             if (newParent is null)
             {
                 localPosition = wPos;
@@ -3295,16 +3328,55 @@ namespace UnityEngine
 
         // --- Hijos (F-Dungeon): lectura por el puente de jerarquía ---
 
-        public int childCount => SinEntidad
-            ? _hijosLocales.Count
-            : RuntimeBridge.GetChildCount(EntityId);
+        // Hijos nativos + hijos locales (sin entidad) sin duplicar:
+        // un contenedor con entidad puede recibir hijos locales y
+        // viceversa; childCount/GetChild deben contar la misma
+        // jerarquía que `parent` devuelve, o un recorrido recursivo
+        // ve hijos que no lo reconocen como padre (y al revés).
+        private System.Collections.Generic.List<Transform> HijosFusionados()
+        {
+            var hijos = new System.Collections.Generic.List<Transform>();
+            if (!SinEntidad)
+            {
+                int n = RuntimeBridge.GetChildCount(EntityId);
+                for (int i = 0; i < n; i++)
+                {
+                    ulong id = RuntimeBridge.GetChild(EntityId, i);
+                    if (id != 0)
+                        hijos.Add(GameObject.GetOrCreateConNombreReal(id).transform);
+                }
+            }
+            foreach (Transform local in _hijosLocales)
+            {
+                bool yaEsta = false;
+                foreach (Transform hijo in hijos)
+                {
+                    if (ReferenceEquals(hijo, local)
+                        || (local.EntityId != 0 && hijo.EntityId == local.EntityId))
+                    {
+                        yaEsta = true;
+                        break;
+                    }
+                }
+                if (!yaEsta)
+                    hijos.Add(local);
+            }
+            return hijos;
+        }
+
+        public int childCount => _hijosLocales.Count == 0 && !SinEntidad
+            ? RuntimeBridge.GetChildCount(EntityId)
+            : HijosFusionados().Count;
 
         public Transform? GetChild(int index)
         {
-            if (SinEntidad)
-                return index >= 0 && index < _hijosLocales.Count ? _hijosLocales[index] : null;
-            ulong id = RuntimeBridge.GetChild(EntityId, index);
-            return id == 0 ? null : GameObject.GetOrCreateConNombreReal(id).transform;
+            if (_hijosLocales.Count == 0 && !SinEntidad)
+            {
+                ulong id = RuntimeBridge.GetChild(EntityId, index);
+                return id == 0 ? null : GameObject.GetOrCreateConNombreReal(id).transform;
+            }
+            var hijos = HijosFusionados();
+            return index >= 0 && index < hijos.Count ? hijos[index] : null;
         }
 
         /// <summary>
@@ -3362,10 +3434,11 @@ namespace UnityEngine
     {
         get
         {
-            // Se asume una jerarquía sin ciclos.
+            // Guarda anti-ciclo: una jerarquía corrupta no cuelga.
             Transform actual = this;
+            var visitados = new System.Collections.Generic.HashSet<Transform>();
             Transform? p = actual.parent;
-            while (p != null)
+            while (p != null && visitados.Add(p))
             {
                 actual = p;
                 p = p.parent;
@@ -3380,7 +3453,8 @@ namespace UnityEngine
         if (parent is null) return false;
 
         Transform? actual = this;
-        while (actual != null)
+        var visitados = new System.Collections.Generic.HashSet<Transform>();
+        while (actual != null && visitados.Add(actual))
         {
             if (ReferenceEquals(actual, parent)) return true;
             // Los wrappers pueden ser instancias distintas para la misma entidad nativa.
@@ -4576,6 +4650,11 @@ private int _layer;
             internal bool _cicloEnableEntregado;
             internal bool _cicloStart;
             internal bool _cicloDestruido;
+
+            // Nodo en la lista de vivos de CicloVidaCodigo: quitarlo
+            // al destruir es O(1), no el O(n) de List.Remove que
+            // dejaba un teardown de miles de componentes en O(n²).
+            internal System.Collections.Generic.LinkedListNode<MonoBehaviour>? _nodoVivo;
 
             // Planificador propio de corrutinas para componentes de
             // código sin huésped (CicloVidaCodigo lo bombea por fases).

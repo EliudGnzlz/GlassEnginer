@@ -57,6 +57,13 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
     private bool _userStarted;
     // true entre un OnEnable entregado y su OnDisable.
     private bool _enabledDelivered;
+    // El sobre serializado ya se volcó entero una vez. En Unity la
+    // deserialización ocurre una sola vez, antes de que el código de
+    // usuario observe la instancia; las reaplicaciones de la
+    // reconciliación solo rellenan referencias que seguían a null
+    // (ver SerializedFields.ApplySoloReferenciasNulas), nunca pisan
+    // estado vivo fijado antes del Awake diferido.
+    private bool _sobreAplicado;
 
     internal MonoBehaviourHost(Type monoBehaviourType)
     {
@@ -74,6 +81,13 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
     internal UnityEngine.MonoBehaviour Wrapped { get; }
 
     internal HostState State { get; private set; } = HostState.Created;
+
+    // Nodo y secuencia en MonoBehaviourRegistry: quitar un host es
+    // O(1) por su nodo (una List.Remove por host dejaba el teardown
+    // O(n²)) y la secuencia conserva el orden de alta al recoger
+    // candidatos por tipo desde el índice.
+    internal System.Collections.Generic.LinkedListNode<MonoBehaviourHost>? NodoRegistro;
+    internal long SecuenciaRegistro;
 
     internal CoroutineScheduler Coroutines { get; }
 
@@ -342,9 +356,33 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             return -2;
         }
 
-        Wrapped.gameObject.ApplyHostInit(name, tag, active);
-        if (fields.HasValue)
-            SerializedFields.Apply(Wrapped, fields.Value, WarnOnce);
+        if (!_sobreAplicado)
+        {
+            _sobreAplicado = true;
+            // Campos ANTES de aplicar `active`: ApplyHostInit puede
+            // reactivar el objeto (SetActive(true)) y eso despierta el
+            // Awake del usuario en el acto (NotifyActiveChanged ->
+            // EnsureAwake). En Unity la deserialización completa precede
+            // a Awake; despertar antes dejaba los campos serializados
+            // en null dentro de Awake/Start y la reaplicación posterior
+            // se rechazaba por ya despierto (-3): NRE deterministas de
+            // HUD al entrar en Play con instancias frescas (.142).
+            if (fields.HasValue)
+                SerializedFields.Apply(Wrapped, fields.Value, WarnOnce);
+            Wrapped.gameObject.ApplyHostInit(name, tag, active);
+        }
+        else if (fields.HasValue)
+        {
+            // Reaplicación de reconciliación: nombre/tag/activo ya
+            // son estado vivo y los campos solo rellenan referencias
+            // a null. Sin esto, un objeto de pool inactivo cuyo
+            // Initialise manual fijó su clave de identidad antes del
+            // Awake diferido la veía revertida a la autorada y la
+            // siguiente Initialise reentraba en la jerarquía hasta
+            // agotar la pila (DemoFacility .142).
+            SerializedFields.ApplySoloReferenciasNulas(
+                Wrapped, fields.Value, WarnOnce);
+        }
         return 0;
     }
 

@@ -53,6 +53,86 @@ fn dll_existente(dir_bin: &Path) -> Option<PathBuf> {
 const DIRECTORIOS_EXCLUIDOS: [&str; 4] = ["Editor", "bin", "obj", "Incompatibles"];
 const MAX_LINEAS_ERROR: usize = 15;
 
+/// DLL de scripts YA compilado del proyecto, sin compilar nada ni
+/// recorrer los .cs: el más reciente de `.glass/scripts_build/bin`
+/// si no es sospechosamente vacío. Es la vía del cambio de escena
+/// (Unity compila al importar/entrar en Play, nunca al cargar una
+/// escena): si el ensamblado del proyecto ya está cargado, cambiar
+/// de escena solo recoge un DLL más nuevo que ya exista en disco;
+/// compilar ahí convertía cada cambio en un `dotnet build`
+/// síncrono y silencioso de minutos (frente .142).
+pub fn dll_ya_compilado(raiz_proyecto: &Path) -> Option<PathBuf> {
+    let dir_bin = absoluta(raiz_proyecto)
+        .join(".glass")
+        .join("scripts_build")
+        .join("bin");
+    dll_existente(&dir_bin).filter(|dll| !dll_sospechosamente_vacio(dll))
+}
+
+/// Huella de las fuentes de una compilación (rutas + mtime + tamaño
+/// de cada .cs y mtime de la fachada): si cambia, la compilación
+/// puede dar otro resultado; si no, reintentarla repite el mismo
+/// fallo pagando minutos otra vez.
+fn huella_compilacion(scripts: &[PathBuf], fachada_dll: &Path) -> u64 {
+    fn mezclar(hash: &mut u64, bytes: &[u8]) {
+        for byte in bytes {
+            *hash ^= u64::from(*byte);
+            *hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    let mut ordenados: Vec<&PathBuf> = scripts.iter().collect();
+    ordenados.sort();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for script in ordenados {
+        mezclar(&mut hash, script.to_string_lossy().as_bytes());
+        if let Ok(meta) = fs::metadata(script) {
+            mezclar(&mut hash, &meta.len().to_le_bytes());
+            if let Ok(m) = meta.modified() {
+                if let Ok(d) = m.duration_since(SystemTime::UNIX_EPOCH) {
+                    mezclar(&mut hash, &d.as_nanos().to_le_bytes());
+                }
+            }
+        }
+    }
+    if let Some(m) = mtime(fachada_dll) {
+        if let Ok(d) = m.duration_since(SystemTime::UNIX_EPOCH) {
+            mezclar(&mut hash, &d.as_nanos().to_le_bytes());
+        }
+    }
+    hash
+}
+
+/// Última compilación fallida (raíz, huella): Unity no recompila
+/// unas fuentes que no cambiaron; sin esta memoria, cada cambio de
+/// escena/entrada en Play reintentaba el `dotnet build` fallido
+/// completo, en silencio hasta terminar (frente .142).
+fn fallo_compilacion() -> &'static std::sync::Mutex<Option<(PathBuf, u64)>> {
+    static FALLO: std::sync::OnceLock<std::sync::Mutex<Option<(PathBuf, u64)>>> =
+        std::sync::OnceLock::new();
+    FALLO.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn compilacion_ya_fallo(raiz: &Path, huella: u64) -> bool {
+    fallo_compilacion()
+        .lock()
+        .map(|f| f.as_ref().is_some_and(|(r, h)| r == raiz && *h == huella))
+        .unwrap_or(false)
+}
+
+fn registrar_fallo_compilacion(raiz: &Path, huella: u64) {
+    if let Ok(mut f) = fallo_compilacion().lock() {
+        *f = Some((raiz.to_path_buf(), huella));
+    }
+}
+
+fn limpiar_fallo_compilacion(raiz: &Path) {
+    if let Ok(mut f) = fallo_compilacion().lock() {
+        if f.as_ref().is_some_and(|(r, _)| r == raiz) {
+            *f = None;
+        }
+    }
+}
+
 /// Compila (si hace falta) los scripts del proyecto y devuelve la ruta del
 /// DLL. None si el proyecto no tiene scripts o si la compilación falla
 /// (en ese caso ya se ha logueado el motivo).
@@ -81,6 +161,16 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
             return Some(dll);
         }
     }
+    // Mismas fuentes, mismo fallo: no pagar otro build completo
+    // hasta que cambie un .cs o la fachada (la huella lo detecta).
+    let mut huella = huella_compilacion(&scripts, &fachada_dll);
+    if compilacion_ya_fallo(&raiz_proyecto, huella) {
+        log::warn!(
+            "Scripts del proyecto: la compilación ya falló con estas mismas fuentes ({} .cs); no se reintenta hasta que cambie un script o la fachada. Se sigue con el ensamblado ya cargado, si lo hay.",
+            scripts.len()
+        );
+        return None;
+    }
     // Compilar contra el DLL de fachada que el host carga (ya asegurado
     // vigente), nunca contra su proyecto: un ProjectReference puede
     // resolver a otra copia de la fachada o reconstruirla durante el
@@ -89,6 +179,9 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
     // cargables). En Unity los scripts compilan contra los ensamblados
     // del motor ya cargados.
     asegurar_fachada_actualizada(&raiz_motor);
+    // La fachada pudo recompilarse: la huella que se registra si el
+    // build falla es la de las fuentes contra las que se compiló.
+    huella = huella_compilacion(&scripts, &fachada_dll);
     if !fachada_dll.is_file() {
         log::error!(
             "No existe el DLL de la fachada en {}: no se pueden compilar los scripts del proyecto.",
@@ -122,6 +215,13 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "dotnet".into());
 
+    // Anunciar ANTES de bloquear: un build de corpus grande tarda
+    // minutos y sin esta línea el editor parecía congelado en
+    // silencio (frente .142). La salida de dotnet llega al final.
+    log::info!(
+        "Compilando {} scripts del proyecto con dotnet build (síncrono; en corpus grande puede tardar minutos)…",
+        scripts.len()
+    );
     let inicio = Instant::now();
     let salida = match Command::new(&dotnet)
         .arg("build")
@@ -171,8 +271,10 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
                 scripts.len(),
                 dll.display()
             );
+            registrar_fallo_compilacion(&raiz_proyecto, huella);
             return None;
         }
+        limpiar_fallo_compilacion(&raiz_proyecto);
         log::info!(
             "Scripts del proyecto compilados: {} archivos .cs en {:.1} s -> {} ({} bytes, fachada {})",
             scripts.len(),
@@ -207,6 +309,7 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
             dll.is_file(),
             ultimas[desde..].join("\n")
         );
+        registrar_fallo_compilacion(&raiz_proyecto, huella);
         return None;
     }
 
@@ -223,6 +326,7 @@ pub fn asegurar_ensamblado_scripts(raiz_proyecto: &Path, raiz_motor: &Path) -> O
     log::error!(
         "La compilación de los scripts del proyecto falló con {total} errores únicos:\n{detalle}"
     );
+    registrar_fallo_compilacion(&raiz_proyecto, huella);
     None
 }
 
@@ -664,6 +768,91 @@ mod tests {
             Some(bin.join("GlassProjectScripts_abc_1.dll"))
         );
         assert_eq!(dll_existente(&dir.join("no_existe")), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dll_ya_compilado_no_compila_y_descarta_el_vacio() {
+        let dir = dir_temporal("ya_compilado");
+        let bin = dir.join(".glass/scripts_build/bin");
+        let base = SystemTime::now() - Duration::from_secs(1000);
+        // Sin DLL: None (y no se crea nada: no compila).
+        assert_eq!(dll_ya_compilado(&dir), None);
+        assert!(!bin.exists());
+        // DLL vacío sospechoso: se descarta.
+        crear_con_mtime(&bin.join("GlassProjectScripts.dll"), base);
+        assert_eq!(dll_ya_compilado(&dir), None);
+        // DLL con contenido: se recoge el más reciente.
+        let bueno = bin.join("GlassProjectScripts_abc_1.dll");
+        fs::write(&bueno, vec![0u8; 16384]).unwrap();
+        assert_eq!(dll_ya_compilado(&dir), Some(bueno));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn huella_y_memoria_de_fallo_solo_con_las_mismas_fuentes() {
+        let dir = dir_temporal("huella_fallo");
+        let base = SystemTime::now() - Duration::from_secs(1000);
+        let cs = dir.join("Assets/Jugador.cs");
+        crear_con_mtime(&cs, base);
+        let fachada = dir.join("GlassEngine.Core.dll");
+        crear_con_mtime(&fachada, base);
+
+        let h1 = huella_compilacion(std::slice::from_ref(&cs), &fachada);
+        assert_eq!(h1, huella_compilacion(std::slice::from_ref(&cs), &fachada));
+        // Tocar el script cambia la huella: se puede reintentar.
+        crear_con_mtime(&cs, base + Duration::from_secs(10));
+        let h2 = huella_compilacion(std::slice::from_ref(&cs), &fachada);
+        assert_ne!(h1, h2);
+
+        registrar_fallo_compilacion(&dir, h1);
+        assert!(compilacion_ya_fallo(&dir, h1));
+        assert!(!compilacion_ya_fallo(&dir, h2), "fuentes nuevas: reintento");
+        assert!(!compilacion_ya_fallo(&dir.join("otro"), h1));
+        limpiar_fallo_compilacion(&dir);
+        assert!(!compilacion_ya_fallo(&dir, h1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Sonda del frente .142: una compilación que falla (dotnet
+    /// falso que duerme 1 s y sale con error) se pagaba ENTERA en
+    /// cada cambio de escena, en silencio. Con la memoria de fallo
+    /// por huella, la segunda llamada con las mismas fuentes
+    /// vuelve en ms sin relanzar dotnet.
+    #[cfg(unix)]
+    #[test]
+    fn compilacion_fallida_no_se_repaga_con_las_mismas_fuentes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = dir_temporal("fallo_no_repaga");
+        let proyecto = dir.join("proyecto");
+        let motor = dir.join("motor");
+        fs::create_dir_all(proyecto.join("Assets")).unwrap();
+        fs::write(proyecto.join("Assets/A.cs"), "class A {}").unwrap();
+        let fachada = motor.join("managed/GlassEngine.Core/bin/Debug/net8.0");
+        fs::create_dir_all(&fachada).unwrap();
+        fs::write(fachada.join("GlassEngine.Core.dll"), vec![0u8; 16384]).unwrap();
+        fs::write(fachada.join("GlassEngine.Core.runtimeconfig.json"), "{}").unwrap();
+        let dotnet_falso = dir.join("dotnet-falso.sh");
+        fs::write(
+            &dotnet_falso,
+            "#!/bin/sh\nsleep 1\necho 'A.cs(1,1): error CS0001: fallo de sonda'\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&dotnet_falso, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("GLASS_DOTNET", &dotnet_falso);
+
+        let t = Instant::now();
+        assert!(asegurar_ensamblado_scripts(&proyecto, &motor).is_none());
+        let ms_primera = t.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        assert!(asegurar_ensamblado_scripts(&proyecto, &motor).is_none());
+        let ms_segunda = t.elapsed().as_secs_f64() * 1000.0;
+        std::env::remove_var("GLASS_DOTNET");
+        eprintln!(
+            "sonda compilación fallida: primera {ms_primera:.0} ms, segunda (mismas fuentes) {ms_segunda:.0} ms"
+        );
+        assert!(ms_primera >= 900.0, "la primera paga el build: {ms_primera:.0} ms");
+        assert!(ms_segunda < 500.0, "la segunda no repaga: {ms_segunda:.0} ms");
         let _ = fs::remove_dir_all(&dir);
     }
 }
