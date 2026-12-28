@@ -43,3 +43,6 @@ dist/
 # y plugins/ y no se ve afectada por esta regla.
 /*.md
 !/README.md
+
+# Salida generada de bake MCP cuando el CWD es un crate (la de raíz sí se versiona)
+crates/*/assets/lightmaps/
