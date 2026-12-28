@@ -840,15 +840,23 @@ fn instalar_manejador_crash(ruta_crash: &Path) {
         // omite en overflow, ver filtro). Por hilo, como la
         // altstack Unix: cubre el hilo principal.
         let mut garantia: u32 = 64 * 1024;
-        windows_sys::Win32::System::Threading::SetThreadStackGuarantee(&mut garantia);
+        if windows_sys::Win32::System::Threading::SetThreadStackGuarantee(&mut garantia) == 0 {
+            log::warn!("SetThreadStackGuarantee falló; un stack overflow puede no dejar informe");
+        }
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         // VEH de stack overflow el primero de la cadena (ver
         // veh_stack_overflow): el de std termina el proceso antes
         // de que el filtro UEF pueda escribir el informe.
-        windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(
+        if windows_sys::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(
             1,
             Some(veh_stack_overflow),
-        );
+        )
+        .is_null()
+        {
+            log::warn!(
+                "AddVectoredExceptionHandler falló; un stack overflow puede no dejar informe"
+            );
+        }
         let anterior = SetUnhandledExceptionFilter(Some(filtro_crash_windows));
         if let Some(filtro) = anterior {
             FILTRO_ANTERIOR.store(filtro as usize, std::sync::atomic::Ordering::SeqCst);
