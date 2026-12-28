@@ -36,9 +36,19 @@
 //     (suscribirse a algo) no se re-ejecutan: el runtime lo corre
 //     una sola vez por proceso. Los inicializadores de campo sí
 //     se restauran desde el snapshot.
-//   - Objetos de referencia que no son colección/array/ICloneable
-//     se clonan superficialmente (MemberwiseClone): mutar su
-//     interior durante Play puede sobrevivir al reset.
+//   - (.149) El snapshot y la restauración clonan en profundidad
+//     el grafo inicial de objetos de usuario (campos de instancia,
+//     elementos/claves/valores de colecciones, arrays y structs
+//     con referencias), con mapa de identidad por pasada: una
+//     instancia compartida entre dos estáticos sigue compartida y
+//     un grafo cíclico se clona sin recursión infinita. Mutar el
+//     interior en Play no sobrevive ni contamina el snapshot.
+//     Quedan superficiales, declarados: objetos de framework
+//     (System.*/Microsoft.* que no son colección/diccionario/
+//     array, p. ej. StringBuilder o Random: su interior es estado
+//     del runtime, no del inicializador de usuario), referencias
+//     UnityEngine.Object (identidad de escena), delegados, y
+//     grafos a más de 128 niveles de profundidad.
 //   - Tipos genéricos abiertos: sus instanciaciones cerradas no se
 //     enumeran y sus estáticos no se reinician.
 //   - Eventos de fachada con add/remove propios (sin campo de
@@ -122,6 +132,12 @@ internal static class ResetEstaticosUsuario
         IReadOnlyList<Type> tipos, Action<int, string> log)
     {
         int fallos = 0;
+        // Un solo mapa de identidad para toda la captura: si dos
+        // estáticos comparten instancia al nacer, el snapshot
+        // también la comparte (como el inicializador en un dominio
+        // fresco).
+        var mapa = new Dictionary<object, object>(
+            ReferenceEqualityComparer.Instance);
         foreach (Type tipo in tipos)
         {
             if (tipo.ContainsGenericParameters || tipo.IsEnum)
@@ -137,7 +153,7 @@ internal static class ResetEstaticosUsuario
                 {
                     // GetValue dispara el .cctor si aún no corrió:
                     // el valor leído es el del inicializador.
-                    Iniciales[campo] = Clonar(campo.GetValue(null));
+                    Iniciales[campo] = ClonarProfundo(campo.GetValue(null), mapa, 0);
                 }
                 catch (Exception ex)
                 {
@@ -164,6 +180,13 @@ internal static class ResetEstaticosUsuario
     {
         int fallos = CapturarIniciales(tipos, log);
         int campos = 0, tocados = 0, snapshots = 0;
+        // Mapa de identidad de la restauración: compartidos y
+        // ciclos del snapshot se reproducen en el grafo nuevo, y
+        // ningún clon comparte interior con el snapshot.
+        var mapa = new Dictionary<object, object>(
+            ReferenceEqualityComparer.Instance);
+        var restaurados = new Dictionary<object, object>(
+            ReferenceEqualityComparer.Instance);
         foreach (Type tipo in tipos)
         {
             if (tipo.ContainsGenericParameters || tipo.IsEnum)
@@ -186,16 +209,19 @@ internal static class ResetEstaticosUsuario
                     if (campo.IsInitOnly)
                     {
                         // static readonly: no reescribible; su valor
-                        // es el de nacimiento. Si es colección
-                        // mutable, se restaura el contenido.
-                        RestaurarContenido(campo.GetValue(null), inicial);
+                        // es el de nacimiento. Se restaura su
+                        // interior en sitio (colección, array u
+                        // objeto de usuario) desde el snapshot, con
+                        // elementos clonados en profundidad.
+                        RestaurarEnSitio(
+                            campo.GetValue(null), inicial, mapa, restaurados, 0);
                     }
                     else
                     {
-                        // Clon fresco en cada reset: el Play nuevo
-                        // no comparte la lista/objeto del snapshot
-                        // ni el del Play anterior.
-                        campo.SetValue(null, Clonar(inicial));
+                        // Clon profundo fresco en cada reset: el Play
+                        // nuevo no comparte interior con el snapshot
+                        // ni con el Play anterior.
+                        campo.SetValue(null, ClonarProfundo(inicial, mapa, 0));
                     }
                     campos++;
                     snapshotAplicado = true;
@@ -215,29 +241,119 @@ internal static class ResetEstaticosUsuario
         return new Resultado(tocados, campos, snapshots, fallos, 0);
     }
 
-    private static object? Clonar(object? valor)
+    private const int ProfundidadMaximaClon = 128;
+
+    private static bool EsFramework(Type tipo)
+    {
+        string ns = tipo.Namespace ?? string.Empty;
+        return ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal)
+            || ns == "Microsoft" || ns.StartsWith("Microsoft.", StringComparison.Ordinal);
+    }
+
+    private static IEnumerable<FieldInfo> CamposInstancia(Type tipo)
+    {
+        for (Type? t = tipo; t is not null && t != typeof(object); t = t.BaseType)
+        {
+            foreach (FieldInfo campo in t.GetFields(
+                         BindingFlags.Instance | BindingFlags.Public
+                         | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                yield return campo;
+        }
+    }
+
+    /// <summary>
+    /// Clon profundo del grafo inicial (.149): objetos de usuario
+    /// por sus campos de instancia, colecciones/diccionarios/arrays
+    /// por sus elementos (claves y valores), structs con referencias
+    /// por sus campos. El mapa de identidad de la pasada conserva
+    /// instancias compartidas y corta ciclos. Superficial declarado:
+    /// framework no colección, UnityEngine.Object, delegados y más
+    /// de 128 niveles.
+    /// </summary>
+    private static object? ClonarProfundo(
+        object? valor, Dictionary<object, object> mapa, int profundidad)
     {
         if (valor is null)
             return null;
         Type tipo = valor.GetType();
-        if (tipo.IsValueType || valor is string or Delegate or Type)
+        if (valor is string or Delegate or Type)
             return valor;
-        // Referencias a objetos del motor/escena: se restauran tal
-        // cual (en Unity serían fake-null tras el reload; aquí la
-        // identidad la gobierna la generación de escena).
+        // Referencias a objetos del motor/escena: identidad de
+        // escena, no estado de usuario.
         if (valor is UnityEngine.Object)
             return valor;
+        if (tipo.IsValueType)
+        {
+            // Struct con referencias dentro: la copia por valor
+            // compartiría la lista/objeto interior con el snapshot.
+            bool tieneReferencias = false;
+            foreach (FieldInfo campo in CamposInstancia(tipo))
+            {
+                if (!campo.FieldType.IsValueType)
+                    tieneReferencias = true;
+            }
+            if (!tieneReferencias || profundidad >= ProfundidadMaximaClon)
+                return valor;
+            object caja = valor;
+            foreach (FieldInfo campo in CamposInstancia(tipo))
+            {
+                if (campo.IsLiteral)
+                    continue;
+                try
+                {
+                    campo.SetValue(caja,
+                        ClonarProfundo(campo.GetValue(caja), mapa, profundidad + 1));
+                }
+                catch { /* campo no reescribible: queda la copia por valor */ }
+            }
+            return caja;
+        }
+        if (mapa.TryGetValue(valor, out object? yaClonado))
+            return yaClonado;
+        if (profundidad >= ProfundidadMaximaClon)
+            return valor;
         if (valor is Array array)
-            return array.Clone();
+        {
+            var longitudes = new int[array.Rank];
+            for (int d = 0; d < array.Rank; d++)
+                longitudes[d] = array.GetLength(d);
+            Array copiaArray = Array.CreateInstance(
+                tipo.GetElementType()!, longitudes);
+            mapa[valor] = copiaArray;
+            var indices = new int[array.Rank];
+            void CopiarDimension(int dimension)
+            {
+                if (dimension == array.Rank)
+                {
+                    copiaArray.SetValue(
+                        ClonarProfundo(array.GetValue(indices), mapa, profundidad + 1),
+                        indices);
+                    return;
+                }
+                for (int i = 0; i < longitudes[dimension]; i++)
+                {
+                    indices[dimension] = i;
+                    CopiarDimension(dimension + 1);
+                }
+            }
+            CopiarDimension(0);
+            return copiaArray;
+        }
         if (valor is IDictionary diccionario)
         {
             IDictionary? copiaDict = null;
             try { copiaDict = Activator.CreateInstance(tipo) as IDictionary; }
-            catch { /* sin ctor sin parámetros: cae a MemberwiseClone */ }
+            catch { /* sin ctor sin parámetros: cae a campos/Memberwise */ }
             if (copiaDict is not null)
             {
+                mapa[valor] = copiaDict;
                 foreach (DictionaryEntry entrada in diccionario)
-                    copiaDict[entrada.Key] = entrada.Value;
+                {
+                    object? clave = ClonarProfundo(entrada.Key, mapa, profundidad + 1);
+                    if (clave is not null)
+                        copiaDict[clave] =
+                            ClonarProfundo(entrada.Value, mapa, profundidad + 1);
+                }
                 return copiaDict;
             }
         }
@@ -245,7 +361,7 @@ internal static class ResetEstaticosUsuario
         {
             object? copia = null;
             try { copia = Activator.CreateInstance(tipo); }
-            catch { /* sin ctor sin parámetros: cae a MemberwiseClone */ }
+            catch { /* sin ctor sin parámetros: cae a campos/Memberwise */ }
             if (copia is not null)
             {
                 MethodInfo? agregar = MetodoUnParametro(tipo, "Add")
@@ -254,6 +370,7 @@ internal static class ResetEstaticosUsuario
                     ?? MetodoUnParametro(tipo, "Push");
                 if (agregar is not null)
                 {
+                    mapa[valor] = copia;
                     var items = new List<object?>();
                     foreach (object? item in enumerable)
                         items.Add(item);
@@ -262,24 +379,62 @@ internal static class ResetEstaticosUsuario
                     if (agregar.Name == "Push")
                         items.Reverse();
                     foreach (object? item in items)
-                        agregar.Invoke(copia, new[] { item });
+                        agregar.Invoke(copia, new[]
+                        {
+                            ClonarProfundo(item, mapa, profundidad + 1),
+                        });
                     return copia;
                 }
             }
         }
-        if (valor is ICloneable clonable)
-            return clonable.Clone();
+        if (EsFramework(tipo))
+        {
+            // Interior del runtime (StringBuilder, Random...): no es
+            // el inicializador de usuario; clon superficial como
+            // antes, declarado en la cabecera.
+            if (valor is ICloneable clonableFramework)
+            {
+                object clonFramework = clonableFramework.Clone();
+                mapa[valor] = clonFramework;
+                return clonFramework;
+            }
+            return valor;
+        }
+        // Objeto de usuario: MemberwiseClone como base y cada campo
+        // de instancia sustituido por su clon profundo.
+        object? copiaObjeto;
         try
         {
             MethodInfo? memberwise = typeof(object).GetMethod(
                 "MemberwiseClone",
                 BindingFlags.Instance | BindingFlags.NonPublic);
-            return memberwise?.Invoke(valor, null) ?? valor;
+            copiaObjeto = memberwise?.Invoke(valor, null);
         }
         catch
         {
-            return valor;
+            copiaObjeto = null;
         }
+        if (copiaObjeto is null)
+            return valor;
+        mapa[valor] = copiaObjeto;
+        foreach (FieldInfo campo in CamposInstancia(tipo))
+        {
+            if (campo.IsLiteral)
+                continue;
+            try
+            {
+                campo.SetValue(copiaObjeto,
+                    ClonarProfundo(campo.GetValue(valor), mapa, profundidad + 1));
+            }
+            catch
+            {
+                // Campo no reescribible (readonly de instancia en
+                // algún runtime): queda la referencia del
+                // MemberwiseClone, declarado en la cabecera si el
+                // interior muta en Play.
+            }
+        }
+        return copiaObjeto;
     }
 
     private static MethodInfo? MetodoUnParametro(Type tipo, string nombre)
@@ -295,18 +450,57 @@ internal static class ResetEstaticosUsuario
         return null;
     }
 
-    private static void RestaurarContenido(object? actual, object? inicial)
+    /// <summary>
+    /// Restaura en sitio el interior de un static readonly desde el
+    /// snapshot: array elemento a elemento, diccionario/lista/set
+    /// limpiando y reinsertando clones profundos, objeto de usuario
+    /// campo a campo. Nunca muta el snapshot: todo lo insertado es
+    /// clon. `restaurados` corta ciclos y evita restaurar dos veces
+    /// la misma instancia compartida.
+    /// </summary>
+    private static void RestaurarEnSitio(
+        object? actual, object? inicial,
+        Dictionary<object, object> mapa,
+        Dictionary<object, object> restaurados, int profundidad)
     {
         if (actual is null || inicial is null)
             return;
         if (ReferenceEquals(actual, inicial))
             return; // nunca vaciar el propio snapshot
+        if (actual.GetType().IsValueType || actual is string or Delegate)
+            return;
+        if (restaurados.ContainsKey(actual))
+            return;
+        restaurados[actual] = inicial;
+        if (profundidad >= ProfundidadMaximaClon)
+            return;
         if (actual is Array arrayActual && inicial is Array arrayInicial)
         {
             // readonly T[]: no Clear (IList fijo lanza); copiar
-            // elemento a elemento sobre el mismo array.
-            int n = Math.Min(arrayActual.Length, arrayInicial.Length);
-            Array.Copy(arrayInicial, arrayActual, n);
+            // elemento a elemento sobre el mismo array, clonando.
+            if (arrayActual.Rank != arrayInicial.Rank)
+                return;
+            var indices = new int[arrayActual.Rank];
+            void CopiarDimension(int dimension)
+            {
+                if (dimension == arrayActual.Rank)
+                {
+                    arrayActual.SetValue(
+                        ClonarProfundo(
+                            arrayInicial.GetValue(indices), mapa, profundidad + 1),
+                        indices);
+                    return;
+                }
+                int n = Math.Min(
+                    arrayActual.GetLength(dimension),
+                    arrayInicial.GetLength(dimension));
+                for (int i = 0; i < n; i++)
+                {
+                    indices[dimension] = i;
+                    CopiarDimension(dimension + 1);
+                }
+            }
+            CopiarDimension(0);
             return;
         }
         if (actual is IDictionary dictActual && inicial is IDictionary dictInicial)
@@ -315,7 +509,12 @@ internal static class ResetEstaticosUsuario
                 return;
             dictActual.Clear();
             foreach (DictionaryEntry entrada in dictInicial)
-                dictActual[entrada.Key] = entrada.Value;
+            {
+                object? clave = ClonarProfundo(entrada.Key, mapa, profundidad + 1);
+                if (clave is not null)
+                    dictActual[clave] =
+                        ClonarProfundo(entrada.Value, mapa, profundidad + 1);
+            }
             return;
         }
         if (actual is IList listaActual && inicial is IEnumerable enumerableLista)
@@ -324,13 +523,13 @@ internal static class ResetEstaticosUsuario
                 return;
             listaActual.Clear();
             foreach (object? item in enumerableLista)
-                listaActual.Add(item);
+                listaActual.Add(ClonarProfundo(item, mapa, profundidad + 1));
             return;
         }
         if (actual is IEnumerable && inicial is IEnumerable enumerable)
         {
             // HashSet/Queue/Stack/LinkedList readonly: Clear +
-            // reinserción por el método propio de la colección.
+            // reinserción por el método propio, con clones.
             Type tipo = actual.GetType();
             MethodInfo? limpiar = tipo.GetMethod(
                 "Clear", BindingFlags.Instance | BindingFlags.Public,
@@ -348,7 +547,38 @@ internal static class ResetEstaticosUsuario
                 items.Reverse();
             limpiar.Invoke(actual, null);
             foreach (object? item in items)
-                agregar.Invoke(actual, new[] { item });
+                agregar.Invoke(actual, new[]
+                {
+                    ClonarProfundo(item, mapa, profundidad + 1),
+                });
+            return;
+        }
+        if (EsFramework(actual.GetType()) || actual is UnityEngine.Object)
+            return;
+        // Objeto de usuario readonly: campo a campo desde el
+        // snapshot. Un campo readonly de instancia con objeto
+        // dentro se restaura en sitio recursivamente.
+        foreach (FieldInfo campo in CamposInstancia(actual.GetType()))
+        {
+            if (campo.IsLiteral)
+                continue;
+            object? valorInicial = campo.GetValue(inicial);
+            if (campo.IsInitOnly
+                && valorInicial is not null
+                && !valorInicial.GetType().IsValueType
+                && campo.GetValue(actual) is { } valorActual
+                && !ReferenceEquals(valorActual, valorInicial))
+            {
+                RestaurarEnSitio(
+                    valorActual, valorInicial, mapa, restaurados, profundidad + 1);
+                continue;
+            }
+            try
+            {
+                campo.SetValue(actual,
+                    ClonarProfundo(valorInicial, mapa, profundidad + 1));
+            }
+            catch { /* no reescribible: queda el valor de Play */ }
         }
     }
 
