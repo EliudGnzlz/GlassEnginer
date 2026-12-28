@@ -386,6 +386,15 @@ jobs:
           fi
           echo "Sonda limpio OK: muerte limpia sin informe, como debe ser."
 
+      - name: Versión esperada del motor (.148, sonda discriminante)
+        # La sonda version_del_motor_viene_del_build_no_congelada
+        # compara ENGINE_VERSION compilada contra esta esperada del
+        # último tag v*: si build.rs cayera al centinela 0.0.0-dev
+        # (checkout sin tags), el test falla en vez de pasar.
+        run: |
+          esperada="$(git describe --tags --abbrev=0 --match 'v*')"
+          echo "GLASS_ENGINE_VERSION_ESPERADA=${esperada#v}" >> "$GITHUB_ENV"
+
       - name: Tests del workspace
         # xvfb + lavapipe: los tests que tocan Vulkan corren headless con el
         # ICD de software de Mesa localizado en el paso anterior.
@@ -397,6 +406,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # .148: build --release sin tag v* alcanzable no compila
+          # (no se sella el centinela dev en una build release).
+          fetch-depth: 0
 
       - name: Instalar Rust (stable)
         uses: dtolnay/rust-toolchain@stable

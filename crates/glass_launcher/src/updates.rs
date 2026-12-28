@@ -1948,13 +1948,17 @@ mod tests {
     /// Sonda .148: la versión sellada en project.glass (ENGINE_VERSION)
     /// viene del build (tag inyectado), no de una constante congelada.
     /// Con GLASS_ENGINE_VERSION_ESPERADA en el entorno de ejecución, la
-    /// versión compilada debe coincidir exactamente con la inyectada al
-    /// compilar (GLASS_ENGINE_VERSION); sin ella, al menos no puede ser
-    /// la congelada histórica 0.10.18.1-beta.
+    /// versión compilada debe coincidir exactamente con la resuelta al
+    /// compilar; CI la exporta desde `git describe` (checkout con
+    /// tags), así que una caída al centinela dev rompe la sonda. En CI
+    /// además el centinela está prohibido aunque falte la esperada.
     #[test]
     fn version_del_motor_viene_del_build_no_congelada() {
         if let Ok(esperada) = std::env::var("GLASS_ENGINE_VERSION_ESPERADA") {
             assert_eq!(super::ENGINE_VERSION, esperada);
+        }
+        if std::env::var_os("CI").is_some() {
+            assert_ne!(super::ENGINE_VERSION, super::ENGINE_VERSION_DEV);
         }
         assert_ne!(super::ENGINE_VERSION, "0.10.18.1-beta");
         assert!(!super::ENGINE_VERSION.is_empty());
