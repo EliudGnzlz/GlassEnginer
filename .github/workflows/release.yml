@@ -50,7 +50,12 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
+      # fetch-depth 0: build.rs de glass_launcher resuelve la versión
+      # del motor desde el último tag v* cuando no se inyecta (familia
+      # hub); sin tags sellaría el respaldo 0.0.0-dev.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -63,6 +68,12 @@ jobs:
         run: |
           $version = $env:TAG -replace '^hub-v', '' -replace '^v', ''
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # .148: la build sella/reporta la versión del tag, no una
+          # constante. Solo familia engine: en hub la versión es del
+          # Hub y el motor resuelve la suya desde el último tag v*.
+          if ($env:FAMILY -eq 'engine') {
+            "GLASS_ENGINE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
 
       - name: Compilar glass_hub (release)
         run: cargo build --release -p glass_hub --locked
@@ -198,7 +209,12 @@ jobs:
     # descargada no arrancaba en Ubuntu noble. Baseline de distribución.
     runs-on: ubuntu-24.04
     steps:
+      # fetch-depth 0: build.rs de glass_launcher resuelve la versión
+      # del motor desde el último tag v* cuando no se inyecta (familia
+      # hub); sin tags sellaría el respaldo 0.0.0-dev.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -218,6 +234,10 @@ jobs:
         run: |
           v="${TAG#hub-v}"
           echo "VERSION=${v#v}" >> "$GITHUB_ENV"
+          # .148: ver el paso gemelo de Windows.
+          if [ "$FAMILY" = "engine" ]; then
+            echo "GLASS_ENGINE_VERSION=${v#v}" >> "$GITHUB_ENV"
+          fi
 
       - name: Compilar glass_hub (release)
         run: cargo build --release -p glass_hub --locked

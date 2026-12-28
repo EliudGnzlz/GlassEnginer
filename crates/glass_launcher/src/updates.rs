@@ -13,7 +13,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::Digest;
 
-pub const ENGINE_VERSION: &str = "0.10.18.1-beta";
+/// Versión real de esta build, resuelta por `build.rs`: inyectada desde
+/// el tag en Release, último tag `v*` de git en local, o el respaldo
+/// declarado `0.0.0-dev` sin identidad. Nunca una constante congelada:
+/// es lo que se sella en `project.glass` y lo que compara el updater.
+pub const ENGINE_VERSION: &str = env!("GLASS_ENGINE_VERSION_RESUELTA");
 /// Identidad propia del Hub (la cáscara fija). Solo cambia cuando cambia
 /// el Hub; hoy coincide con la del motor.
 pub const HUB_VERSION: &str = "0.3.2";
@@ -1935,6 +1939,21 @@ pub fn limpiar_respaldo_en(destino: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
+    /// Sonda .148: la versión sellada en project.glass (ENGINE_VERSION)
+    /// viene del build (tag inyectado), no de una constante congelada.
+    /// Con GLASS_ENGINE_VERSION_ESPERADA en el entorno de ejecución, la
+    /// versión compilada debe coincidir exactamente con la inyectada al
+    /// compilar (GLASS_ENGINE_VERSION); sin ella, al menos no puede ser
+    /// la congelada histórica 0.10.18.1-beta.
+    #[test]
+    fn version_del_motor_viene_del_build_no_congelada() {
+        if let Ok(esperada) = std::env::var("GLASS_ENGINE_VERSION_ESPERADA") {
+            assert_eq!(super::ENGINE_VERSION, esperada);
+        }
+        assert_ne!(super::ENGINE_VERSION, "0.10.18.1-beta");
+        assert!(!super::ENGINE_VERSION.is_empty());
+    }
+
     fn dir_prueba_hub(nombre: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("glass_hub_{nombre}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
