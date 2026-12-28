@@ -90,7 +90,11 @@ jobs:
       # antes de ventana y Vulkan, así que el runner no necesita GPU.
       - name: Build de glass_app (release + debug_assertions, con sonda)
         env:
-          RUSTFLAGS: "-D warnings -C debug-assertions=on"
+          # +crt-static a mano: RUSTFLAGS de entorno pisa los
+          # rustflags de .cargo/config.toml y sin el CRT estatico
+          # el enlace muere LNK2038 (manifold MT contra el resto
+          # MD), como se midio en los runs 52193001126/52193926790.
+          RUSTFLAGS: "-D warnings -C debug-assertions=on -C target-feature=+crt-static"
         run: cargo build --release -p glass_app --locked
 
       - name: Sonda de crash (ACCESS_VIOLATION) y asserts del volcado
