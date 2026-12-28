@@ -333,9 +333,8 @@ namespace GlassEngine.Core.Scripts
             // Excepción en OnEnable a mitad de cola: ni el que
             // lanza ni los pendientes quedan en caché sin
             // inicializar; al re-resolver, todo nace completo.
-            string soJsonFalla = soJson.Replace(
-                "\"name\":\"SondaSoHijo\"",
-                "\"name\":\"SondaSoFalla\"");
+            string soJsonFalla = soJson.Replace("SondaSoHijo", "SondaSoFalla");
+            r.SoFalloNombreLen = soJsonFalla.Contains("SondaSoFalla") ? 100 : 200;
             bool lanzo = false;
             try
             {
@@ -355,8 +354,7 @@ namespace GlassEngine.Core.Scripts
                     as SondaSoContenedor;
                 r.SoFalloLanzo = lanzo ? 1 : 0;
                 r.SoFalloVistos = rehecho?.m_Hijo?.ParametrosVistos ?? -9;
-                if (r.SoFalloNombreLen == 0)
-                    r.SoFalloNombreLen = rehecho?.m_Hijo?.name.Length ?? -9;
+                r.SoFalloNombreLen += rehecho?.m_Hijo?.name.Length ?? -9;
                 r.SoFalloNoCachea = lanzo
                     && rehecho?.m_Hijo?.ParametrosVistos == 2 ? 1 : 0;
             }
