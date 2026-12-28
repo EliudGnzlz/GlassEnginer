@@ -95,8 +95,8 @@ jobs:
           fi
           # 139 = 128 + SIGSEGV: muerte por la señal original tras
           # escribir el informe (SA_NODEFER), no exit limpio.
-          if [ "$codigo" -ne 134 ]; then
-            echo "La sonda post-CoreCLR no murio por SIGABRT de CoreCLR (esperado 134)."
+          if [ "$codigo" -ne 139 ]; then
+            echo "La sonda no murio por SIGSEGV (esperado 139)."
             exit 1
           fi
           echo "--- glass.log ---"
@@ -154,8 +154,8 @@ jobs:
             echo "Sonda stack-overflow invalida: ScriptHost no inicializo o sin respuesta gestionada."
             exit 1
           fi
-          if [ "$codigo" -ne 139 ]; then
-            echo "La sonda no murio por SIGSEGV (esperado 139)."
+          if [ "$codigo" -ne 134 ]; then
+            echo "La sonda stack-overflow post-CoreCLR no murio por SIGABRT de CoreCLR (esperado 134)."
             exit 1
           fi
           echo "--- glass.log ---"
