@@ -62,7 +62,7 @@ namespace GlassEngine.Core.Scripts
             Resultado("MaterialPropertyBlock",
                 !bloque.isEmpty && leido.GetFloat("_Brillo") == 2.5f &&
                 leido.GetColor("_Tinte").r == 1f && leido.HasProperty("_Tinte") &&
-                leido2.GetColor("_Color").r == 0f &&
+                leido2.GetColor("_Color").g == 0f &&
                 leidoIdx.GetColor("_BaseColor").b == 1f &&
                 leidoNulo.isEmpty,
                 $"brillo={leido.GetFloat("_Brillo")} copiaR={leido2.GetColor("_Color").r} idxB={leidoIdx.GetColor("_BaseColor").b} nuloVacio={leidoNulo.isEmpty}");

@@ -74,8 +74,11 @@ public virtual void GetPropertyBlock(MaterialPropertyBlock destination) =>
     LeerPropertyBlock(destination, -1);
 
 /// <summary>Bloque de propiedades por índice de material.</summary>
-public virtual void SetPropertyBlock(MaterialPropertyBlock? properties, int materialIndex) =>
+public virtual void SetPropertyBlock(MaterialPropertyBlock? properties, int materialIndex)
+{
+    if (materialIndex < 0) return;
     FijarPropertyBlock(properties, materialIndex);
+}
 
 /// <summary>Lee el bloque por índice de material.</summary>
 public virtual void GetPropertyBlock(MaterialPropertyBlock destination, int materialIndex) =>
