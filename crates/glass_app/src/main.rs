@@ -14417,6 +14417,18 @@ let resueltos = if body.has_collider {
         #[cfg(not(feature = "editor"))]
         let jugando = true;
         glass_scripting::app_info::set_playing(jugando);
+        // Latido para el vigilante (.143), 1 vez por segundo:
+        // escena activa, Play sí/no y frames, para que el informe
+        // del padre tras una muerte sin informe en proceso lleve
+        // el último estado conocido y no solo la cabecera.
+        if vigilante::latido_frame() {
+            let escena = self
+                .scene_manager
+                .lock()
+                .map(|m| m.active_scene_name().to_string())
+                .unwrap_or_default();
+            vigilante::registrar_estado(&escena, jugando);
+        }
         // Application.isFocused (Unity): ventana OS enfocada y, en
         // el editor, jugando con la Game View al frente. Sin evento
         // de foco aún no se afirma foco.
@@ -22191,6 +22203,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let ruta_log = logfile::iniciar();
     log::info!("Registro de la sesión en {}", ruta_log.display());
+    // Latido inicial para el vigilante (.143): si el proceso muere
+    // anormal antes del primer frame, el informe del padre ya
+    // lleva último estado conocido en vez de «sin latido».
+    vigilante::registrar_estado("arranque", false);
 
     // Prueba controlada del hook de pánicos (solo builds de depuración):
     // con GLASS_PANIC_TEST definida, se provoca un pánico nada más arrancar
@@ -22282,6 +22298,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(all(debug_assertions, windows))]
     if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("fastfail") {
         log::info!("SONDA fastfail: __fastfail ahora (int 0x29)");
+        // Contexto exacto .143: el informe del vigilante debe
+        // llevar este latido y estas colas tal cual.
+        vigilante::registrar_estado_exacto("SondaContexto143", true, 143);
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "SONDA contexto143 stdout exacto");
+        let _ = std::io::stdout().flush();
+        let _ = writeln!(std::io::stderr(), "SONDA contexto143 stderr exacto");
+        let _ = std::io::stderr().flush();
         unsafe {
             // FAST_FAIL_FATAL_APP_EXIT = 7.
             std::arch::asm!("int 0x29", in("rcx") 7u64, options(noreturn));
@@ -22328,6 +22352,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(debug_assertions)]
     if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("limpio") {
         log::info!("SONDA limpio: salida limpia ahora");
+        // Con latido y salida exactos también: la muerte limpia no
+        // debe escribir informe aunque haya contexto (.143).
+        vigilante::registrar_estado_exacto("SondaContexto143", true, 143);
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "SONDA contexto143 stdout exacto");
+        let _ = std::io::stdout().flush();
         std::process::exit(0);
     }
 
@@ -22339,6 +22369,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(all(debug_assertions, unix))]
     if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("kill9") {
         log::info!("SONDA kill9: SIGKILL a uno mismo ahora");
+        // Contexto exacto .143: el informe del vigilante debe
+        // llevar este latido y estas colas tal cual.
+        vigilante::registrar_estado_exacto("SondaContexto143", true, 143);
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "SONDA contexto143 stdout exacto");
+        let _ = std::io::stdout().flush();
+        let _ = writeln!(std::io::stderr(), "SONDA contexto143 stderr exacto");
+        let _ = std::io::stderr().flush();
         unsafe { libc::raise(libc::SIGKILL) };
         std::process::exit(4);
     }

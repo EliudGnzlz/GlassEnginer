@@ -28,12 +28,28 @@
 //! suspendido. Solo si asignar al padre falla se cae a asignar al
 //! hijo suspendido, con la ventana mínima declarada por stderr.
 //! `GLASS_SIN_VIGILANTE=1` lo desactiva (depuración).
+//!
+//! Contexto en el informe (lote .143): UnityCrashHandler no deja
+//! solo la cabecera, recoge también el log del proceso que murió.
+//! Adaptación: el hijo deja un latido en un archivo de sesión
+//! (escena, Play sí/no, frames, hora, una vez por segundo) y el
+//! padre captura stdout/stderr del hijo por tuberías reenviando
+//! cada trozo tal cual a su propio stdout/stderr (el canal MCP
+//! stdio y la consola no cambian de contenido), guardando solo la
+//! cola acotada de cada flujo. Si el hijo muere anormal sin
+//! informe fresco, la cabecera del padre lleva ese último estado
+//! conocido y esas colas. Sigue sin backtrace ni minidump: al
+//! escribir el padre, el hijo ya no existe y no hay proceso
+//! suspendido que volcar como hace Unity; fingirlo sería mentir.
 
+use std::collections::VecDeque;
 use std::fs::OpenOptions;
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, ExitStatus};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Marca en el hijo para no relanzarse en bucle.
 const ENV_HIJO: &str = "GLASS_VIGILANTE_HIJO";
@@ -44,6 +60,14 @@ const ENV_SIN: &str = "GLASS_SIN_VIGILANTE";
 /// heredado del lanzador (peces .142).
 #[cfg(windows)]
 const ENV_JOB: &str = "GLASS_VIGILANTE_JOB";
+/// Ruta del archivo de latido de esta sesión (padre -> hijo).
+const ENV_ESTADO: &str = "GLASS_VIGILANTE_ESTADO";
+/// Cola capturada por flujo (stdout y stderr por separado).
+const COLA_MAX: usize = 8192;
+/// Bytes de cada cola que entran en el informe: acotado de verdad,
+/// un hijo que escupe megabytes no convierte glass_crash.log en
+/// otro log entero.
+const COLA_INFORME: usize = 4096;
 
 /// Huella de `glass_crash.log` antes de lanzar al hijo: (bytes,
 /// mtime en nanos desde epoch). `None` si no existe.
@@ -133,27 +157,168 @@ fn debe_escribir(anormal: bool, fresco: bool) -> bool {
     anormal && !fresco
 }
 
-fn escribir_cabecera(ruta: &Path, detalle: &str, pid_hijo: u32) {
-    let hora = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let linea = format!(
+/// Cola acotada de un flujo del hijo: guarda los últimos
+/// `COLA_MAX` bytes y cuenta el total que pasó, para que el
+/// informe diga cuánto se recortó.
+#[derive(Default)]
+struct Cola {
+    bytes: VecDeque<u8>,
+    total: u64,
+}
+
+impl Cola {
+    fn empujar(&mut self, trozo: &[u8]) {
+        self.total += trozo.len() as u64;
+        self.bytes.extend(trozo.iter().copied());
+        while self.bytes.len() > COLA_MAX {
+            self.bytes.pop_front();
+        }
+    }
+
+    /// Últimos `COLA_INFORME` bytes como texto (pérdida declarada
+    /// si el hijo escribió binario: `from_utf8_lossy`).
+    fn texto_informe(&self) -> String {
+        let inicio = self.bytes.len().saturating_sub(COLA_INFORME);
+        let cola: Vec<u8> = self.bytes.iter().skip(inicio).copied().collect();
+        String::from_utf8_lossy(&cola).into_owned()
+    }
+}
+
+/// Informe completo del vigilante: cabecera, último estado
+/// conocido del hijo y colas acotadas de su stdout/stderr.
+/// Composición pura, probada en test sin procesos.
+fn componer_informe(
+    detalle: &str,
+    pid_hijo: u32,
+    hora: u64,
+    estado: Option<&str>,
+    stdout: &Cola,
+    stderr: &Cola,
+) -> String {
+    let mut texto = format!(
         "CRASH VIGILANTE: el proceso motor pid={pid_hijo} murio anormalmente ({detalle}) \
          sin informe en proceso (p. ej. __fastfail); hora_unix={hora}. \
-         Sin backtrace ni minidump: el proceso ya no existia al escribir.\n\n"
+         Sin backtrace ni minidump: el proceso ya no existia al escribir.\n"
     );
+    match estado {
+        Some(linea) => texto.push_str(&format!(
+            "Ultimo estado conocido del hijo (latido): {linea}\n"
+        )),
+        None => texto.push_str("Ultimo estado conocido del hijo (latido): sin latido registrado\n"),
+    }
+    for (nombre, cola) in [("stdout", stdout), ("stderr", stderr)] {
+        let cuerpo = cola.texto_informe();
+        texto.push_str(&format!(
+            "Cola de {nombre} del hijo (ultimos {} de {} bytes):\n",
+            cuerpo.len(),
+            cola.total
+        ));
+        texto.push_str(&cuerpo);
+        if !cuerpo.ends_with('\n') {
+            texto.push('\n');
+        }
+        texto.push_str(&format!("[fin cola {nombre}]\n"));
+    }
+    texto.push('\n');
+    texto
+}
+
+fn escribir_informe(ruta: &Path, informe: &str) {
     if let Some(padre) = ruta.parent() {
         let _ = std::fs::create_dir_all(padre);
     }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(ruta) {
-        let _ = f.write_all(linea.as_bytes());
+        let _ = f.write_all(informe.as_bytes());
         let _ = f.flush();
     }
     // Sin eprint!: si stderr está cerrado/roto, la macro entra en
     // pánico y el padre moriría con 101 en vez de propagar el crash
     // del hijo (peces .141). Fallo de stderr se ignora.
-    let _ = std::io::stderr().write_all(linea.as_bytes());
+    let _ = std::io::stderr().write_all(informe.as_bytes());
+}
+
+/// Lee el latido del hijo y lo valida: primera línea, acotada, y
+/// empezando por el pid exacto de ESTE hijo (un archivo de otra
+/// sesión o un nombre de escena con `pid=` dentro no vale).
+fn leer_estado(ruta: &Path, pid_hijo: u32) -> Option<String> {
+    let mut f = std::fs::File::open(ruta).ok()?;
+    let mut buf = [0u8; 1024];
+    let n = f.read(&mut buf).ok()?;
+    let texto = String::from_utf8_lossy(&buf[..n]).into_owned();
+    let linea = texto.lines().next()?.trim().to_string();
+    if linea.starts_with(&format!("pid={pid_hijo} ")) && linea.len() <= 512 {
+        Some(linea)
+    } else {
+        None
+    }
+}
+
+// --- Latido del hijo (lo escribe el motor, lo lee el padre) ---
+
+static INICIO: OnceLock<Instant> = OnceLock::new();
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+static ULTIMO_LATIDO_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+
+fn inicio() -> Instant {
+    *INICIO.get_or_init(Instant::now)
+}
+
+/// Cuenta un frame y dice si toca escribir latido (1 por segundo;
+/// el primer frame siempre). El llamador solo calcula escena/Play
+/// cuando devuelve `true`, así el coste por frame es dos atómicos.
+pub fn latido_frame() -> bool {
+    FRAMES.fetch_add(1, Ordering::Relaxed);
+    let ahora_ms = inicio().elapsed().as_millis() as u64;
+    let ultimo = ULTIMO_LATIDO_MS.load(Ordering::Relaxed);
+    if ultimo != u64::MAX && ahora_ms.saturating_sub(ultimo) < 1000 {
+        return false;
+    }
+    ULTIMO_LATIDO_MS
+        .compare_exchange(ultimo, ahora_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+}
+
+/// Escribe el latido con el contador de frames real.
+pub fn registrar_estado(escena: &str, play: bool) {
+    escribir_latido(escena, play, FRAMES.load(Ordering::Relaxed));
+}
+
+/// Latido con valores exactos, solo para las sondas CI: el assert
+/// exige escena/Play/frames exactos en el informe del padre.
+#[cfg(debug_assertions)]
+pub fn registrar_estado_exacto(escena: &str, play: bool, frames: u64) {
+    escribir_latido(escena, play, frames);
+}
+
+fn escribir_latido(escena: &str, play: bool, frames: u64) {
+    let Some(ruta) = std::env::var_os(ENV_ESTADO).map(PathBuf::from) else {
+        return;
+    };
+    // Una sola línea acotada: un nombre de escena con saltos o
+    // larguísimo no debe romper el formato ni inflar el archivo.
+    let escena_limpia: String = escena
+        .chars()
+        .map(|c| if c.is_control() { '_' } else { c })
+        .take(96)
+        .collect();
+    let hora = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let linea = format!(
+        "pid={} escena={} play={} frames={} hora_unix={}\n",
+        std::process::id(),
+        if escena_limpia.is_empty() { "sin-escena" } else { &escena_limpia },
+        if play { "si" } else { "no" },
+        frames,
+        hora
+    );
+    // Temporal + rename: el padre nunca lee un latido a medias si
+    // el hijo muere justo escribiendo.
+    let temporal = PathBuf::from(format!("{}.tmp{}", ruta.display(), std::process::id()));
+    if std::fs::write(&temporal, linea).is_ok() && std::fs::rename(&temporal, &ruta).is_err() {
+        let _ = std::fs::remove_file(&temporal);
+    }
 }
 
 /// Punto de entrada del vigilante, lo primero en `main`.
@@ -173,8 +338,30 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
         return false;
     };
     let antes = huella(ruta_crash);
+    // Archivo de latido único de esta sesión en el temporal del
+    // sistema: el hijo lo actualiza 1 vez por segundo y el padre
+    // lo lee solo si el hijo muere anormal sin informe fresco.
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let ruta_estado = std::env::temp_dir().join(format!(
+        "glass_vigilante_estado_{}_{nonce}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&ruta_estado);
     let mut comando = Command::new(exe);
-    comando.args(std::env::args_os().skip(1)).env(ENV_HIJO, "1");
+    comando
+        .args(std::env::args_os().skip(1))
+        .env(ENV_HIJO, "1")
+        .env(ENV_ESTADO, &ruta_estado)
+        // stdout/stderr por tubería para capturar la cola (.143);
+        // cada trozo se reenvía tal cual al stdout/stderr del padre
+        // en el bucle de espera, así el canal MCP stdio y la
+        // consola reciben los mismos bytes. stdin queda heredado:
+        // la decisión MCP por is_terminal no cambia.
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // Sin huérfanos (peces .141): si matan solo al padre (host MCP
     // que termina el PID que lanzó), el hijo no debe seguir vivo sin
     // vigilante ni reteniendo los stdio del host. Unix: el hijo pide
@@ -216,10 +403,40 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
         Ok(h) => h,
         Err(e) => {
             let _ = writeln!(std::io::stderr(), "Vigilante de crash: no se pudo relanzar ({e}), se corre en proceso.");
+            let _ = std::fs::remove_file(&ruta_estado);
             return false;
         }
     };
     let pid_hijo = hijo.id();
+    // Hilos lectores de las tuberías: solo leen y mandan trozos al
+    // hilo principal, que reenvía y guarda la cola. Si un nieto
+    // hereda la tubería y la retiene tras morir el hijo, estos
+    // hilos quedan esperando pero el padre no: sale por
+    // process::exit sin unirlos (un join colgaría la propagación
+    // del crash, peces de diseño .143).
+    let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
+    for (es_stdout, tuberia) in [
+        (true, hijo.stdout.take().map(|t| Box::new(t) as Box<dyn Read + Send>)),
+        (false, hijo.stderr.take().map(|t| Box::new(t) as Box<dyn Read + Send>)),
+    ] {
+        if let Some(mut tuberia) = tuberia {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match tuberia.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if tx.send((es_stdout, buf[..n].to_vec())).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+    drop(tx);
     #[cfg(windows)]
     {
         // El hijo sigue suspendido y ya nació dentro del job (lo
@@ -269,16 +486,60 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
             );
             let _ = hijo.kill();
             let _ = hijo.wait();
+            let _ = std::fs::remove_file(&ruta_estado);
             return false;
         }
     }
-    let estado = match hijo.wait() {
-        Ok(e) => e,
-        Err(e) => {
-            let _ = writeln!(std::io::stderr(), "Vigilante de crash: wait fallo ({e}).");
-            std::process::exit(1);
+    // Espera reenviando: cada trozo del hijo sale tal cual por el
+    // stdout/stderr del padre (flush por trozo: el MCP stdio no
+    // puede esperar a un buffer) y entra en su cola acotada.
+    let mut cola_stdout = Cola::default();
+    let mut cola_stderr = Cola::default();
+    let reenviar = |es_stdout: bool, trozo: &[u8],
+                        cola_stdout: &mut Cola, cola_stderr: &mut Cola| {
+        if es_stdout {
+            cola_stdout.empujar(trozo);
+            let _ = std::io::stdout().write_all(trozo);
+            let _ = std::io::stdout().flush();
+        } else {
+            cola_stderr.empujar(trozo);
+            let _ = std::io::stderr().write_all(trozo);
+            let _ = std::io::stderr().flush();
         }
     };
+    let estado = loop {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok((es_stdout, trozo)) => {
+                reenviar(es_stdout, &trozo, &mut cola_stdout, &mut cola_stderr)
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                // Tuberías cerradas con el hijo aún vivo (cerró sus
+                // stdio): se espera sin quemar CPU.
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        match hijo.try_wait() {
+            Ok(Some(e)) => break e,
+            Ok(None) => {}
+            Err(e) => {
+                let _ = writeln!(std::io::stderr(), "Vigilante de crash: wait fallo ({e}).");
+                std::process::exit(1);
+            }
+        }
+    };
+    // Drenaje con gracia acotada: los últimos bytes pueden seguir
+    // en la tubería al morir el hijo; 200 ms bastan para leerlos y
+    // un nieto que retenga la tubería no cuelga al padre.
+    let limite = Instant::now() + Duration::from_millis(200);
+    while Instant::now() < limite {
+        match rx.recv_timeout(Duration::from_millis(20)) {
+            Ok((es_stdout, trozo)) => {
+                reenviar(es_stdout, &trozo, &mut cola_stdout, &mut cola_stderr)
+            }
+            Err(_) => break,
+        }
+    }
     #[cfg(windows)]
     if let Some(job) = job {
         // Con el hijo ya muerto: si el padre no está en el job, el
@@ -291,8 +552,21 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
     }
     let anormal = muerte_anormal(&estado);
     if debe_escribir(anormal.is_some(), informe_fresco(ruta_crash, antes, pid_hijo)) {
-        escribir_cabecera(ruta_crash, anormal.as_deref().unwrap_or("?"), pid_hijo);
+        let hora = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let informe = componer_informe(
+            anormal.as_deref().unwrap_or("?"),
+            pid_hijo,
+            hora,
+            leer_estado(&ruta_estado, pid_hijo).as_deref(),
+            &cola_stdout,
+            &cola_stderr,
+        );
+        escribir_informe(ruta_crash, &informe);
     }
+    let _ = std::fs::remove_file(&ruta_estado);
     // Morir como murió el hijo: mismo código, misma señal. El crash no
     // se traga ni se disfraza de exit limpio.
     #[cfg(unix)]
@@ -518,6 +792,58 @@ mod tests {
         // Muerte limpia o exit con código -> nunca escribe.
         assert!(!debe_escribir(false, false));
         assert!(!debe_escribir(false, true));
+    }
+
+    #[test]
+    fn cola_acotada_guarda_la_cola_y_cuenta_el_total() {
+        let mut cola = Cola::default();
+        cola.empujar(&vec![b'a'; COLA_MAX]);
+        cola.empujar(b"FINAL");
+        assert_eq!(cola.total, (COLA_MAX + 5) as u64);
+        assert_eq!(cola.bytes.len(), COLA_MAX);
+        assert!(cola.texto_informe().ends_with("FINAL"));
+        assert_eq!(cola.texto_informe().len(), COLA_INFORME);
+    }
+
+    #[test]
+    fn informe_lleva_estado_y_colas_acotadas() {
+        let mut stdout = Cola::default();
+        stdout.empujar(b"salida exacta\n");
+        let mut stderr = Cola::default();
+        stderr.empujar(&vec![b'x'; 100_000]);
+        let informe = componer_informe(
+            "senal=9",
+            4242,
+            123,
+            Some("pid=4242 escena=Sonda play=si frames=143 hora_unix=1"),
+            &stdout,
+            &stderr,
+        );
+        assert!(informe.contains("CRASH VIGILANTE: el proceso motor pid=4242"));
+        assert!(informe.contains(
+            "Ultimo estado conocido del hijo (latido): pid=4242 escena=Sonda play=si frames=143"
+        ));
+        assert!(informe.contains("Cola de stdout del hijo (ultimos 14 de 14 bytes):\nsalida exacta\n[fin cola stdout]"));
+        assert!(informe.contains("Cola de stderr del hijo (ultimos 4096 de 100000 bytes):"));
+        // Acotado de verdad: ni con 100 KB de stderr pasa de ~9 KB.
+        assert!(informe.len() < 9000, "informe de {} bytes", informe.len());
+        let sin_estado = componer_informe("senal=9", 1, 1, None, &Cola::default(), &Cola::default());
+        assert!(sin_estado.contains("sin latido registrado"));
+    }
+
+    #[test]
+    fn estado_valida_pid_exacto_al_inicio() {
+        let ruta = std::env::temp_dir().join(format!(
+            "glass_estado_test_{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&ruta, "pid=777 escena=X play=no frames=1 hora_unix=1\n").unwrap();
+        assert!(leer_estado(&ruta, 777).is_some());
+        assert!(leer_estado(&ruta, 77).is_none());
+        assert!(leer_estado(&ruta, 7777).is_none());
+        std::fs::write(&ruta, "escena=pid=777 play=si\n").unwrap();
+        assert!(leer_estado(&ruta, 777).is_none());
+        let _ = std::fs::remove_file(&ruta);
     }
 
     #[test]

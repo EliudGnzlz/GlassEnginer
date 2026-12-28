@@ -334,7 +334,31 @@ jobs:
             echo "Aparecio informe en proceso tras SIGKILL: imposible, revisar."
             exit 1
           fi
-          echo "Sonda kill9 OK: cabecera del vigilante escrita, muerte 137."
+          # Contexto .143: latido exacto de la sonda y colas
+          # stdout/stderr exactas capturadas por el padre.
+          grep -Eq 'Ultimo estado conocido del hijo \(latido\): pid=[0-9]+ escena=SondaContexto143 play=si frames=143 hora_unix=[0-9]+' "$log" || {
+            echo "El informe del vigilante no lleva el latido exacto de la sonda."
+            exit 1
+          }
+          grep -q 'SONDA contexto143 stdout exacto' "$log" || {
+            echo "La cola de stdout del informe no lleva el marcador exacto."
+            exit 1
+          }
+          grep -q 'SONDA contexto143 stderr exacto' "$log" || {
+            echo "La cola de stderr del informe no lleva el marcador exacto."
+            exit 1
+          }
+          grep -q '\[fin cola stdout\]' "$log" && grep -q '\[fin cola stderr\]' "$log" || {
+            echo "Faltan los cierres de cola en el informe del vigilante."
+            exit 1
+          }
+          bytes=$(stat -c%s "$log")
+          echo "Informe del vigilante: $bytes bytes"
+          if [ "$bytes" -ge 16384 ]; then
+            echo "Informe del vigilante sin acotar: $bytes bytes."
+            exit 1
+          fi
+          echo "Sonda kill9 OK: cabecera del vigilante con contexto escrita, muerte 137."
           datos="$RUNNER_TEMP/glass-crash-vigilante-limpio-linux"
           rm -rf "$datos"
           mkdir -p "$datos"
@@ -598,7 +622,26 @@ jobs:
           if ($texto -match 'CRASH NATIVO') {
             throw 'Aparecio informe en proceso tras __fastfail: imposible, revisar.'
           }
-          Write-Host 'Sonda fastfail OK: cabecera del vigilante escrita, muerte 0xC0000409 conservada.'
+          # Contexto .143: latido exacto de la sonda y colas
+          # stdout/stderr exactas capturadas por el padre.
+          if ($texto -notmatch 'Ultimo estado conocido del hijo \(latido\): pid=[0-9]+ escena=SondaContexto143 play=si frames=143 hora_unix=[0-9]+') {
+            throw 'El informe del vigilante no lleva el latido exacto de la sonda.'
+          }
+          if ($texto -notmatch 'SONDA contexto143 stdout exacto') {
+            throw 'La cola de stdout del informe no lleva el marcador exacto.'
+          }
+          if ($texto -notmatch 'SONDA contexto143 stderr exacto') {
+            throw 'La cola de stderr del informe no lleva el marcador exacto.'
+          }
+          if ($texto -notmatch '\[fin cola stdout\]' -or $texto -notmatch '\[fin cola stderr\]') {
+            throw 'Faltan los cierres de cola en el informe del vigilante.'
+          }
+          $bytes = (Get-Item $log).Length
+          Write-Host "Informe del vigilante: $bytes bytes"
+          if ($bytes -ge 16384) {
+            throw "Informe del vigilante sin acotar: $bytes bytes."
+          }
+          Write-Host 'Sonda fastfail OK: cabecera del vigilante con contexto escrita, muerte 0xC0000409 conservada.'
           $datos = Join-Path $env:RUNNER_TEMP 'glass-crash-vigilante-limpio'
           if (Test-Path $datos) { Remove-Item -Recurse -Force $datos }
           New-Item -ItemType Directory -Force -Path $datos | Out-Null
