@@ -168,6 +168,7 @@ namespace GlassEngine.Core.Scripts
             public int SoOnEnableHijo;
             public int SoOnEnableContenedor;
             public int SoSegundaMismaInstancia;
+            public int SoFalloNoCachea;
         }
 
         private const string Ns = "GlassEngine.Core.Scripts";
@@ -326,6 +327,31 @@ namespace GlassEngine.Core.Scripts
                     ReferenceEquals(contenedor, otra) ? 1 : 0;
             }
 
+            // Excepción en OnEnable a mitad de cola: ni el que
+            // lanza ni los pendientes quedan en caché sin
+            // inicializar; al re-resolver, todo nace completo.
+            SondaSoHijo.LanzarEnOnEnable = true;
+            bool lanzo = false;
+            try
+            {
+                using JsonDocument doc = JsonDocument.Parse(soJson);
+                ScriptableObject.ResolverDesdeJson(
+                    "sonda146falla", 100, doc.RootElement, null, Warn);
+            }
+            catch (System.InvalidOperationException)
+            {
+                lanzo = true;
+            }
+            SondaSoHijo.LanzarEnOnEnable = false;
+            using (JsonDocument doc = JsonDocument.Parse(soJson))
+            {
+                var rehecho = ScriptableObject.ResolverDesdeJson(
+                    "sonda146falla", 100, doc.RootElement, null, Warn)
+                    as SondaSoContenedor;
+                r.SoFalloNoCachea = lanzo
+                    && rehecho?.m_Hijo?.ParametrosVistos == 2 ? 1 : 0;
+            }
+
             return r;
         }
     }
@@ -351,9 +377,13 @@ namespace GlassEngine.Core.Scripts
         public int ParametrosVistos = -1;
         public int OnEnableVeces;
 
+        public static bool LanzarEnOnEnable;
+
         public override void OnEnable()
         {
             OnEnableVeces++;
+            if (LanzarEnOnEnable)
+                throw new System.InvalidOperationException("sonda .146");
             ParametrosVistos = m_Contenedor?.m_Parametros.Count ?? -1;
         }
     }

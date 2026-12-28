@@ -48,6 +48,8 @@ namespace UnityEngine
         // orden de fin de Apply (hojas → contenedor) y se vuelca al
         // cerrar la raíz. Un OnEnable que resuelve otro SO encola
         // el suyo al final de la misma cola, sin volcado anidado.
+        // Todo este estado se toca solo bajo s_bloqueoCompartidos
+        // (ResolverDesdeJson/Volcar/Limpiar): sin lock propio.
         private static int s_profundidadResolucion;
         private static bool s_volcandoOnEnable;
         private static readonly Queue<(string Guid, long FileId, ScriptableObject Instancia)> s_onEnablePendientes = new();
@@ -68,13 +70,23 @@ namespace UnityEngine
                     }
                     catch
                     {
-                        // Como antes: un fallo no deja la instancia
-                        // en caché ni la cola a medias.
+                        // Como antes: un fallo no deja instancias en
+                        // caché ni la cola a medias. También salen
+                        // las pendientes: su OnEnable nunca corrió y
+                        // un cache-hit posterior las serviría sin
+                        // inicializar (pez .146).
                         var clave = (guid, fileId);
                         if (s_compartidos.TryGetValue(clave, out ScriptableObject? cacheada)
                             && ReferenceEquals(cacheada, instancia))
                             s_compartidos.Remove(clave);
-                        s_onEnablePendientes.Clear();
+                        while (s_onEnablePendientes.Count > 0)
+                        {
+                            var (g, f, pendiente) = s_onEnablePendientes.Dequeue();
+                            var k = (g, f);
+                            if (s_compartidos.TryGetValue(k, out ScriptableObject? otra)
+                                && ReferenceEquals(otra, pendiente))
+                                s_compartidos.Remove(k);
+                        }
                         throw;
                     }
                 }
