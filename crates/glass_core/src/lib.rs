@@ -78,6 +78,12 @@ pub trait Subsystem {
 /// lo primero de `main`); si el pool ya existía, rayon rechaza la
 /// construcción y se declara con warn, no se tapa.
 pub fn preparar_pool_global_rayon() {
+    // Idempotente: una segunda llamada tras construirlo nosotros
+    // no debe avisar "sin garantía" (peces .140).
+    static PREPARADO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if PREPARADO.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     match rayon::ThreadPoolBuilder::new()
         .start_handler(|_| {
             hilo_crash::preparar_hilo_actual();

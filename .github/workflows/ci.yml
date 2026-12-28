@@ -261,10 +261,11 @@ jobs:
           fi
           echo "--- glass.log ---"
           cat "$datos/glass.log"
-          grep -Eq 'SONDA stack-overflow-hilo: garantia preparada=true altstack=(262144|[3-9][0-9]{5,}|[1-9][0-9]{6,}) bytes' "$datos/glass.log" || {
-            echo "glass.log no confirma altstack propia >= 262144 en el hilo secundario."
+          altstack=$(grep -Eo 'SONDA stack-overflow-hilo: garantia preparada=true altstack=[0-9]+ bytes' "$datos/glass.log" | grep -Eo '[0-9]+' | head -n 1)
+          if [ -z "$altstack" ] || [ "$altstack" -lt 262144 ]; then
+            echo "glass.log no confirma altstack propia >= 262144 en el hilo secundario (medido: ${altstack:-ninguno})."
             exit 1
-          }
+          fi
           log="$datos/glass_crash.log"
           if [ ! -s "$log" ]; then
             echo "Falta glass_crash.log tras el overflow en hilo secundario."
@@ -281,8 +282,11 @@ jobs:
             echo "glass_crash.log en hilo secundario no lleva la seccion de backtrace."
             exit 1
           }
-          marcos=$(grep -c 'glass_app' "$log" || true)
-          echo "Marcos de backtrace con glass_app: $marcos"
+          # Lo garantizado es cabecera + direcciones (cadena rbp);
+          # los símbolos son best-effort si backtrace() faulta con
+          # la pila agotada (peces .140): vale cualquiera de los dos.
+          marcos=$(grep -Ec 'glass_app|^0x[0-9a-f]+$' "$log" || true)
+          echo "Marcos de backtrace (simbolo o direccion): $marcos"
           if [ "$marcos" -lt 1 ]; then
             echo "Backtrace sin marcos del binario: informe no discriminante."
             exit 1

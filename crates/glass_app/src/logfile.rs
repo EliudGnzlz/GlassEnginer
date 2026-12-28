@@ -399,10 +399,13 @@ extern "C" fn manejador_crash(
 ) {
     use std::sync::atomic::Ordering;
     unsafe {
+        // La primera señal que llega gana, antes de la guarda: dos
+        // hilos que crasheen a la vez no pueden pisarse el código
+        // de muerte (peces .140).
+        let _ = SENAL_ORIGINAL.compare_exchange(0, senal, Ordering::SeqCst, Ordering::SeqCst);
         if EN_CRASH.swap(true, Ordering::SeqCst) {
             salir_con_senal_original(senal);
         }
-        SENAL_ORIGINAL.store(senal, Ordering::SeqCst);
         let (codigo, direccion) = if info.is_null() {
             (0, 0usize)
         } else {
