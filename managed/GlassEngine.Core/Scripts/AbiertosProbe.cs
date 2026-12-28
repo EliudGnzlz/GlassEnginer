@@ -343,9 +343,10 @@ namespace GlassEngine.Core.Scripts
                 ScriptableObject.ResolverDesdeJson(
                     "sonda146falla", 100, doc.RootElement, null, Warn);
             }
-            catch (System.InvalidOperationException)
+            catch (System.Exception ex)
             {
-                lanzo = true;
+                lanzo = ex is System.InvalidOperationException;
+                r.SoFalloNombreLen = ex.GetType().Name.Length;
             }
             using (JsonDocument doc = JsonDocument.Parse(soJson))
             {
@@ -354,7 +355,8 @@ namespace GlassEngine.Core.Scripts
                     as SondaSoContenedor;
                 r.SoFalloLanzo = lanzo ? 1 : 0;
                 r.SoFalloVistos = rehecho?.m_Hijo?.ParametrosVistos ?? -9;
-                r.SoFalloNombreLen = rehecho?.m_Hijo?.name.Length ?? -9;
+                if (r.SoFalloNombreLen == 0)
+                    r.SoFalloNombreLen = rehecho?.m_Hijo?.name.Length ?? -9;
                 r.SoFalloNoCachea = lanzo
                     && rehecho?.m_Hijo?.ParametrosVistos == 2 ? 1 : 0;
             }
