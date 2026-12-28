@@ -687,3 +687,53 @@ jobs:
             throw "El hijo pid=$pidHijo quedo huerfano tras matar al padre."
           }
           Write-Host 'Sonda espera-vigilante OK: matar al padre mato al hijo, sin huerfanos.'
+
+      # Ventana spawn->job, prueba determinista (.142, peces): el
+      # padre duerme 30 s con el hijo aun suspendido
+      # (GLASS_VIGILANTE_RETARDO_MS, solo debug) y CI mata al padre
+      # en ese punto exacto. Como el padre se asigno al job antes
+      # del spawn, el hijo nacio dentro: debe morir con el padre,
+      # no quedar suspendido huerfano reteniendo los stdio.
+      - name: Sonda ventana spawn-job matando al padre (Windows) y asserts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $datos = Join-Path $env:RUNNER_TEMP 'glass-ventana-job'
+          if (Test-Path $datos) { Remove-Item -Recurse -Force $datos }
+          New-Item -ItemType Directory -Force -Path $datos | Out-Null
+          $env:GLASS_LAUNCHER_HOME = $datos
+          $env:GLASS_CRASH_TEST = 'espera-vigilante'
+          $env:GLASS_VIGILANTE_RETARDO_MS = '30000'
+          $padre = Start-Process -FilePath 'target/release/glass_app.exe' -PassThru -NoNewWindow
+          $pidHijo = $null
+          foreach ($intento in 1..50) {
+            $hijos = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($padre.Id) AND Name = 'glass_app.exe'" -ErrorAction SilentlyContinue
+            if ($hijos) { $pidHijo = [int]($hijos | Select-Object -First 1).ProcessId; break }
+            Start-Sleep -Milliseconds 200
+          }
+          if (-not $pidHijo) {
+            Stop-Process -Id $padre.Id -Force -ErrorAction SilentlyContinue
+            throw 'No aparecio el hijo vigilado suspendido.'
+          }
+          Write-Host "Padre pid=$($padre.Id) durmiendo pre-reanudacion, hijo suspendido pid=$pidHijo"
+          # El hijo sigue suspendido: aun no anuncio su sonda.
+          $logSesion = Join-Path $datos 'glass.log'
+          if ((Test-Path $logSesion) -and ((Get-Content $logSesion -Raw) -match 'SONDA espera-vigilante')) {
+            Stop-Process -Id $padre.Id -Force -ErrorAction SilentlyContinue
+            Stop-Process -Id $pidHijo -Force -ErrorAction SilentlyContinue
+            throw 'El hijo corrio antes de la reanudacion: no nacio suspendido.'
+          }
+          Stop-Process -Id $padre.Id -Force
+          $murio = $false
+          foreach ($intento in 1..50) {
+            if (-not (Get-Process -Id $pidHijo -ErrorAction SilentlyContinue)) {
+              $murio = $true
+              break
+            }
+            Start-Sleep -Milliseconds 200
+          }
+          if (-not $murio) {
+            Stop-Process -Id $pidHijo -Force -ErrorAction SilentlyContinue
+            throw "El hijo suspendido pid=$pidHijo quedo huerfano al matar al padre en la ventana."
+          }
+          Write-Host 'Sonda ventana OK: matar al padre con el hijo suspendido mato al hijo, sin huerfano.'
