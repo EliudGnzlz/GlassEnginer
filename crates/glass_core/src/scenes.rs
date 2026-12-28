@@ -570,6 +570,11 @@ pub fn repartir_cambio_escena(
                     *hijo = *nuevo;
                 }
             }
+            // Las referencias serializadas ($ref entity) siguen el
+            // mismo remapeo: sin esto apuntaban al id viejo, que
+            // ahora es la superviviente DontDestroyOnLoad, y el
+            // objeto nuevo heredaba la identidad de la superviviente.
+            crate::scene::SceneState::remapear_referencias_clon(ent, &remapeo);
         }
     }
 
@@ -771,6 +776,38 @@ mod tests {
         assert!(scene.next_entity_id > p.id.max(g.id));
 
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// DontDestroyOnLoad: al reasignar la colisión de la escena
+    /// nueva, sus referencias serializadas ($ref entity) siguen el
+    /// remapeo; si no, apuntaban a la superviviente y el objeto
+    /// nuevo heredaba su identidad.
+    #[test]
+    fn dont_destroy_remapea_referencias_serializadas_de_la_nueva() {
+        let mut guardian = crate::scene::EntityData::new(1, "Guardián".into(), vec![]);
+        guardian.dont_destroy_on_load = true;
+        let mut nueva = crate::scene::EntityData::new(1, "Nueva".into(), vec![]);
+        let mut sd = crate::scene::ScriptComponentData {
+            class_name: "Sonda".into(),
+            move_speed: 0.0,
+            jump_velocity: 0.0,
+            auto_demo: false,
+            campos: std::collections::BTreeMap::new(),
+        };
+        sd.campos.insert(
+            "objetivo".into(),
+            serde_json::json!({"$ref": {"entity": 1}}),
+        );
+        nueva.scripts = vec![sd];
+
+        let (nuevas, supervivientes) =
+            repartir_cambio_escena(&[guardian], vec![nueva]);
+        assert_eq!(supervivientes[0].id, 1, "superviviente intacta");
+        assert_ne!(nuevas[0].id, 1, "la nueva se reasignó");
+        let ref_id = nuevas[0].scripts[0].campos["objetivo"]["$ref"]["entity"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(ref_id, nuevas[0].id, "el $ref sigue a la nueva, no a la superviviente");
     }
 
     /// DontDestroyOnLoad: un hijo marcado de un padre NO marcado se

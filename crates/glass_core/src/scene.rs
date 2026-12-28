@@ -5937,10 +5937,16 @@ impl SceneState {
 
     /// Comprueba si `candidate_ancestor` es antecesor de `descendant_id` para evitar ciclos
     pub fn is_descendant_of(&self, candidate_ancestor: u64, descendant_id: u64) -> bool {
+        // Guarda anti-ciclo: una cadena de padres corrupta (escena
+        // manipulada) no debe colgar el reparentado.
+        let mut visitados = std::collections::HashSet::new();
         let mut curr = Some(candidate_ancestor);
         while let Some(id) = curr {
             if id == descendant_id {
                 return true;
+            }
+            if !visitados.insert(id) {
+                return false;
             }
             curr = self.get_entity(id).and_then(|e| e.parent);
         }
@@ -6056,8 +6062,15 @@ pub fn remapear_referencias_clon(ent: &mut EntityData, mapa: &std::collections::
     pub fn duplicate_entity(&mut self, id: u64) -> Option<u64> {
         // Recorrido del subárbol, la raíz primero.
         let mut orden: Vec<u64> = Vec::new();
+        // Cada entidad del subárbol se duplica UNA vez: un hijo
+        // repetido en `children` o un ciclo corrupto duplicaba
+        // entidades con la misma identidad autorada (o no terminaba).
+        let mut visitados = std::collections::HashSet::new();
         let mut pila = vec![id];
         while let Some(actual) = pila.pop() {
+            if !visitados.insert(actual) {
+                continue;
+            }
             let Some(ent) = self.get_entity(actual) else {
                 continue;
             };
@@ -6825,6 +6838,12 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
         id_map.insert(prefab.root_entity.id, new_root_id);
 
         for desc in &prefab.descendant_entities {
+            // Id repetido en el asset (o igual al de la raíz): la
+            // primera aparición manda; sin esto el mapa se pisaba y
+            // dos entidades vivas compartían identidad de origen.
+            if id_map.contains_key(&desc.id) {
+                continue;
+            }
             let new_id = self.next_entity_id;
             self.next_entity_id += 1;
             id_map.insert(desc.id, new_id);
@@ -6883,7 +6902,11 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
             }
         }
 
+        let mut descendientes_emitidos = std::collections::HashSet::new();
         for desc in &prefab.descendant_entities {
+            if !descendientes_emitidos.insert(desc.id) {
+                continue;
+            }
             let mut desc_clone = desc.clone();
             let new_id = id_map[&desc.id];
             desc_clone.id = new_id;
@@ -7895,6 +7918,32 @@ mod tests {
         // El original queda intacto.
         assert_eq!(sc.get_entity(padre).unwrap().children, vec![hijo]);
         assert!(sc.duplicate_entity(9999).is_none());
+    }
+
+    #[test]
+    fn duplicate_entity_hijo_repetido_y_ciclo_no_duplican_identidad() {
+        // Jerarquía corrupta: hijo repetido en `children` y ciclo
+        // hijo->padre. Duplicar debe terminar y emitir cada entidad
+        // del subárbol una sola vez, con ids nuevos únicos.
+        let mut sc = SceneState::new();
+        let padre = sc.create_entity("Padre".into(), vec!["Transform".into()]);
+        let hijo = sc.create_entity("Hijo".into(), vec!["Transform".into()]);
+        assert!(sc.reparent(hijo, Some(padre)));
+        sc.get_entity_mut(padre).unwrap().children.push(hijo);
+        sc.get_entity_mut(hijo).unwrap().children.push(padre);
+        let total = sc.entities.len();
+
+        let copia = sc.duplicate_entity(padre).expect("la raíz debe existir");
+        assert_eq!(sc.entities.len(), total + 2, "padre+hijo una sola vez");
+        let ids: std::collections::HashSet<u64> =
+            sc.entities.iter().map(|e| e.id).collect();
+        assert_eq!(ids.len(), sc.entities.len(), "sin ids repetidos");
+        assert_ne!(copia, padre);
+
+        // Cadena de padres en ciclo: is_descendant_of no cuelga.
+        sc.get_entity_mut(padre).unwrap().parent = Some(hijo);
+        assert!(!sc.is_descendant_of(padre, 9999));
+        assert!(sc.is_descendant_of(padre, hijo));
     }
 
     #[test]

@@ -57,6 +57,13 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
     private bool _userStarted;
     // true entre un OnEnable entregado y su OnDisable.
     private bool _enabledDelivered;
+    // El sobre serializado ya se volcó entero una vez. En Unity la
+    // deserialización ocurre una sola vez, antes de que el código de
+    // usuario observe la instancia; las reaplicaciones de la
+    // reconciliación solo rellenan referencias que seguían a null
+    // (ver SerializedFields.ApplySoloReferenciasNulas), nunca pisan
+    // estado vivo fijado antes del Awake diferido.
+    private bool _sobreAplicado;
 
     internal MonoBehaviourHost(Type monoBehaviourType)
     {
@@ -342,9 +349,25 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             return -2;
         }
 
-        Wrapped.gameObject.ApplyHostInit(name, tag, active);
-        if (fields.HasValue)
-            SerializedFields.Apply(Wrapped, fields.Value, WarnOnce);
+        if (!_sobreAplicado)
+        {
+            _sobreAplicado = true;
+            Wrapped.gameObject.ApplyHostInit(name, tag, active);
+            if (fields.HasValue)
+                SerializedFields.Apply(Wrapped, fields.Value, WarnOnce);
+        }
+        else if (fields.HasValue)
+        {
+            // Reaplicación de reconciliación: nombre/tag/activo ya
+            // son estado vivo y los campos solo rellenan referencias
+            // a null. Sin esto, un objeto de pool inactivo cuyo
+            // Initialise manual fijó su clave de identidad antes del
+            // Awake diferido la veía revertida a la autorada y la
+            // siguiente Initialise reentraba en la jerarquía hasta
+            // agotar la pila (DemoFacility .142).
+            SerializedFields.ApplySoloReferenciasNulas(
+                Wrapped, fields.Value, WarnOnce);
+        }
         return 0;
     }
 
