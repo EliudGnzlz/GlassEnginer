@@ -22222,15 +22222,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(87);
             }
         }
-        #[cfg(windows)]
-        {
-            let nulo = std::hint::black_box(0usize) as *mut u8;
-            unsafe { nulo.write_volatile(1) };
-        }
-        #[cfg(unix)]
-        unsafe {
-            libc::raise(libc::SIGSEGV);
-        }
+        // Fallo real de memoria en ambas plataformas, no raise():
+        // en Unix raise() lleva si_code=SI_USER y el handler SIGSEGV
+        // de CoreCLR puede tratarlo distinto que un fallo de página
+        // genuino (SEGV_MAPERR), que es el que hay que medir que
+        // encadena hasta nuestro manejador. Escribir en la
+        // dirección 0 es el mismo ACCESS_VIOLATION de Windows.
+        let nulo = std::hint::black_box(0usize) as *mut u8;
+        unsafe { nulo.write_volatile(1) };
         std::process::exit(4);
     }
 

@@ -64,6 +64,71 @@ jobs:
       - name: Build de la parte C# (GlassEngine.Core)
         run: dotnet build managed/GlassEngine.Core/GlassEngine.Core.csproj
 
+      # Paridad con la sonda Windows de la .137: el manejador de
+      # señales fatales se instala antes de CoreCLR y el runtime
+      # instala después su handler SIGSEGV de null-checks. Esta
+      # sonda inicializa ScriptHost de verdad con la fachada C#
+      # recién compilada, ejecuta código gestionado y solo
+      # entonces provoca un fallo de página real: si
+      # glass_crash.log no aparece con cabecera y backtrace, el
+      # encadenado quedó pisado en Unix. El binario debug del
+      # build del workspace ya lleva debug_assertions (la sonda
+      # solo existe con ellos) y el crash es antes de ventana y
+      # Vulkan, así que no necesita GPU ni xvfb.
+      - name: Sonda de crash post-CoreCLR (Linux) y asserts del informe
+        run: |
+          datos="$RUNNER_TEMP/glass-crash-post-coreclr-linux"
+          rm -rf "$datos"
+          mkdir -p "$datos"
+          set +e
+          GLASS_MANAGED_DIR="$PWD/managed/GlassEngine.Core/bin/Debug/net8.0" \
+          GLASS_LAUNCHER_HOME="$datos" \
+          GLASS_CRASH_TEST='segv-post-coreclr' \
+            ./target/debug/glass_app
+          codigo=$?
+          set -e
+          echo "Codigo de salida de la sonda post-CoreCLR Linux: $codigo"
+          if [ "$codigo" -eq 86 ] || [ "$codigo" -eq 87 ]; then
+            echo "--- glass.log ---"; cat "$datos/glass.log" || true
+            echo "Sonda post-CoreCLR invalida: ScriptHost no inicializo o sin respuesta gestionada."
+            exit 1
+          fi
+          # 139 = 128 + SIGSEGV: muerte por la señal original tras
+          # escribir el informe (SA_NODEFER), no exit limpio.
+          if [ "$codigo" -ne 139 ]; then
+            echo "La sonda no murio por SIGSEGV (esperado 139)."
+            exit 1
+          fi
+          echo "--- glass.log ---"
+          cat "$datos/glass.log"
+          grep -Eq 'SONDA post-CoreCLR: ScriptHost inicializado, código gestionado ejecutado \([1-9][0-9]* bytes\)' "$datos/glass.log" || {
+            echo "glass.log no confirma ScriptHost inicializado antes del crash."
+            exit 1
+          }
+          log="$datos/glass_crash.log"
+          if [ ! -s "$log" ]; then
+            echo "Falta glass_crash.log tras el crash post-CoreCLR: el manejador quedo pisado por CoreCLR."
+            exit 1
+          fi
+          echo "$log : $(stat -c%s "$log") bytes"
+          echo "--- glass_crash.log post-CoreCLR ---"
+          cat "$log"
+          grep -Eq 'CRASH NATIVO: SIGSEGV si_code=[1-9][0-9]* si_addr=0x0 pid=[0-9]+ tid=[0-9]+' "$log" || {
+            echo "glass_crash.log no lleva la cabecera SIGSEGV con si_code/si_addr/pid/tid."
+            exit 1
+          }
+          grep -q 'Backtrace nativo:' "$log" || {
+            echo "glass_crash.log no lleva la seccion de backtrace."
+            exit 1
+          }
+          marcos=$(grep -c 'glass_app' "$log" || true)
+          echo "Marcos de backtrace con glass_app: $marcos"
+          if [ "$marcos" -lt 1 ]; then
+            echo "Backtrace sin marcos del binario: informe no discriminante."
+            exit 1
+          fi
+          echo "Sonda post-CoreCLR Linux OK: el manejador sobrevive a CoreCLR."
+
       - name: Tests del workspace
         # xvfb + lavapipe: los tests que tocan Vulkan corren headless con el
         # ICD de software de Mesa localizado en el paso anterior.
