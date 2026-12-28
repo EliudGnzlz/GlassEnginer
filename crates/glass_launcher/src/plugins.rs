@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::updates::{
     data_root, extract_zip, get_bytes, is_newer, now_unix, sha256_hex,
+    ENGINE_VERSION_DEV,
 };
 
 /// Nombre del manifiesto dentro de cada paquete.
@@ -160,7 +161,17 @@ pub fn fetch_catalog(repo: &str) -> Result<PluginCatalog, String> {
 }
 
 /// Requisito de motor que no se cumple contra `version` (p. ej. ">= 0.11.0"), o None si es compatible.
+///
+/// Una build dev sin tag (`ENGINE_VERSION_DEV`, el respaldo declarado
+/// de `build.rs`) no tiene identidad de versión que comparar: como el
+/// editor dev de Unity, acepta los complementos de su línea en vez de
+/// rechazarlos todos por `min_engine` como si fuera la release 0.0.0.
+/// La versión sellada sigue siendo `0.0.0-dev`, sin fingir otra, y el
+/// chequeo contra cualquier versión real no cambia.
 pub fn engine_incompatibility(m: &PluginManifest, version: &str) -> Option<String> {
+    if version == ENGINE_VERSION_DEV {
+        return None;
+    }
     if let Some(min) = m.min_engine.as_deref() {
         // El motor es más viejo que el mínimo.
         if is_newer(min, version) {
@@ -425,27 +436,55 @@ mod tests {
 
     #[test]
     fn compatibilidad_con_el_motor() {
+        // Versión literal: desde .148 ENGINE_VERSION viene del build y
+        // puede ser el respaldo declarado 0.0.0-dev (sin tag); el test
+        // de compatibilidad debe ser determinista sea cual sea.
+        const MOTOR: &str = "0.10.25.148-beta";
         let mut m = manifest("x", "1.0.0");
+        assert!(engine_compatible(&m, MOTOR));
         assert!(engine_compatible(&m, ENGINE_VERSION));
 
         m.min_engine = Some("0.10.0".to_owned());
-        assert!(engine_compatible(&m, ENGINE_VERSION));
+        assert!(engine_compatible(&m, MOTOR));
         m.min_engine = Some("99.0.0".to_owned());
-        assert!(!engine_compatible(&m, ENGINE_VERSION));
+        assert!(!engine_compatible(&m, MOTOR));
         assert_eq!(
-            engine_incompatibility(&m, ENGINE_VERSION).as_deref(),
+            engine_incompatibility(&m, MOTOR).as_deref(),
             Some(">= 99.0.0")
         );
 
         m.min_engine = None;
         m.max_engine = Some("0.1.0".to_owned());
-        assert!(!engine_compatible(&m, ENGINE_VERSION));
+        assert!(!engine_compatible(&m, MOTOR));
         assert_eq!(
-            engine_incompatibility(&m, ENGINE_VERSION).as_deref(),
+            engine_incompatibility(&m, MOTOR).as_deref(),
             Some("<= 0.1.0")
         );
         m.max_engine = Some("99.0.0".to_owned());
-        assert!(engine_compatible(&m, ENGINE_VERSION));
+        assert!(engine_compatible(&m, MOTOR));
+    }
+
+    /// Sonda .148: una build sin tag sella el respaldo declarado
+    /// 0.0.0-dev (build.rs). Ese editor dev no tiene identidad de
+    /// versión que comparar: como el editor dev de Unity, acepta los
+    /// complementos de su línea en vez de rechazarlos todos por
+    /// min_engine. Una versión real sí se chequea igual que siempre:
+    /// 0.0.0 (sin -dev) y 0.9.0 quedan rechazadas por el mínimo.
+    #[test]
+    fn build_dev_sin_tag_no_rechaza_complementos() {
+        let mut m = manifest("x", "1.0.0");
+        m.min_engine = Some("0.10.0".to_owned());
+        assert!(engine_compatible(&m, "0.0.0-dev"));
+        assert_eq!(engine_incompatibility(&m, "0.0.0-dev"), None);
+        // La misma cota con versión real vieja sigue rechazada.
+        assert!(!engine_compatible(&m, "0.0.0"));
+        assert!(!engine_compatible(&m, "0.9.0"));
+
+        m.min_engine = None;
+        m.max_engine = Some("0.1.0".to_owned());
+        assert!(engine_compatible(&m, "0.0.0-dev"));
+        // Techo real superado por una release real: rechazado.
+        assert!(!engine_compatible(&m, "0.10.25.148-beta"));
     }
 
     #[test]

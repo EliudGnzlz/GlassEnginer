@@ -18,6 +18,12 @@ use sha2::Digest;
 /// declarado `0.0.0-dev` sin identidad. Nunca una constante congelada:
 /// es lo que se sella en `project.glass` y lo que compara el updater.
 pub const ENGINE_VERSION: &str = env!("GLASS_ENGINE_VERSION_RESUELTA");
+/// Respaldo declarado de una build sin tag ni git (ver `build.rs`): no
+/// es una versión real, es «sin identidad». Se sella tal cual en
+/// `project.glass` (nunca se finge otra), pero no se compara como si
+/// fuera la release 0.0.0: p. ej. la compatibilidad de complementos
+/// no rechaza en una build dev (ver `plugins::engine_incompatibility`).
+pub const ENGINE_VERSION_DEV: &str = "0.0.0-dev";
 /// Identidad propia del Hub (la cáscara fija). Solo cambia cuando cambia
 /// el Hub; hoy coincide con la del motor.
 pub const HUB_VERSION: &str = "0.3.2";
