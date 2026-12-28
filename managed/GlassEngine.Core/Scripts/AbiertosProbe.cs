@@ -332,11 +332,13 @@ namespace GlassEngine.Core.Scripts
             // Excepción en OnEnable a mitad de cola: ni el que
             // lanza ni los pendientes quedan en caché sin
             // inicializar; al re-resolver, todo nace completo.
-            SondaSoHijo.LanzarEnOnEnable = true;
+            string soJsonFalla = soJson.Replace(
+                "\"m_Contenedor\":{\"$ref\":{\"fileID\":100}}",
+                "\"m_Lanzar\":true,\"m_Contenedor\":{\"$ref\":{\"fileID\":100}}");
             bool lanzo = false;
             try
             {
-                using JsonDocument doc = JsonDocument.Parse(soJson);
+                using JsonDocument doc = JsonDocument.Parse(soJsonFalla);
                 ScriptableObject.ResolverDesdeJson(
                     "sonda146falla", 100, doc.RootElement, null, Warn);
             }
@@ -344,7 +346,6 @@ namespace GlassEngine.Core.Scripts
             {
                 lanzo = true;
             }
-            SondaSoHijo.LanzarEnOnEnable = false;
             using (JsonDocument doc = JsonDocument.Parse(soJson))
             {
                 var rehecho = ScriptableObject.ResolverDesdeJson(
@@ -381,12 +382,12 @@ namespace GlassEngine.Core.Scripts
         public int ParametrosVistos = -1;
         public int OnEnableVeces;
 
-        public static bool LanzarEnOnEnable;
+        public bool m_Lanzar;
 
         public override void OnEnable()
         {
             OnEnableVeces++;
-            if (LanzarEnOnEnable)
+            if (m_Lanzar)
                 throw new System.InvalidOperationException("sonda .146");
             ParametrosVistos = m_Contenedor?.m_Parametros.Count ?? -1;
         }
