@@ -126,3 +126,80 @@ fn e2e_stop_escena_grande_tipo_canvas_en_segundos_y_play_posterior() {
     assert_eq!(conteo(&v, "on_destroy"), N as i64 + 10);
     assert_eq!(conteo(&v, "vivas"), 0);
 }
+
+/// Ruta real de escena del teardown objeto a objeto: el
+/// `Destroy(gameObject)` de cada OnDestroy llega al puente de la
+/// app, que llama `SceneState::delete_subtree` por objeto
+/// (`EngineSceneBridge::destroy_entity` en glass_app, no enlazable
+/// desde este test: se mide la misma llamada que él hace, sobre
+/// una `SceneState` real). La sonda C# de arriba no instala
+/// puente, así que ese camino quedaba sin medir y su umbral de
+/// 10 s no lo cubría. Antes, cada `delete_subtree` barría
+/// `entities` entero buscando huérfanos por puntero `parent`
+/// (O(n) por objeto, O(n²) el teardown); con el índice
+/// padre->hijos la baja queda acotada al subárbol. Se incluyen
+/// huérfanos inconsistentes (parent sin listar en children) para
+/// que la semántica medida sea la completa, no la fácil.
+#[test]
+fn teardown_objeto_a_objeto_sobre_scene_state_real_en_segundos() {
+    use glass_core::scene::SceneState;
+
+    const HIJOS: usize = 20_000;
+    const HUERFANOS: usize = 100;
+
+    let mut escena = SceneState::new();
+    let base = escena.entities.len();
+    let raiz = escena.create_entity("CanvasHud".into(), vec!["Transform".into()]);
+    let mut hijos = Vec::with_capacity(HIJOS);
+    for i in 0..HIJOS {
+        let hijo = escena.create_entity(format!("Hud{i}"), vec!["Transform".into()]);
+        assert!(escena.reparent(hijo, Some(raiz)));
+        hijos.push(hijo);
+    }
+    // Inconsistencia importada: declaran padre pero la raíz no los
+    // lista en children; solo salen por el puntero parent.
+    let mut huerfanos = Vec::with_capacity(HUERFANOS);
+    for i in 0..HUERFANOS {
+        let huerfano = escena.create_entity(format!("Huerfano{i}"), vec!["Transform".into()]);
+        escena.get_entity_mut(huerfano).unwrap().parent = Some(raiz);
+        huerfanos.push(huerfano);
+    }
+    assert_eq!(escena.entities.len(), base + 1 + HIJOS + HUERFANOS);
+
+    // Teardown objeto a objeto, como Destroy en cada OnDestroy.
+    let t = Instant::now();
+    for hijo in &hijos {
+        assert_eq!(escena.delete_subtree(*hijo), vec![*hijo]);
+    }
+    let ms_hijos = t.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(escena.entities.len(), base + 1 + HUERFANOS);
+    assert!(
+        escena.get_entity(raiz).unwrap().children.is_empty(),
+        "la raíz queda sin hijos listados tras el teardown"
+    );
+
+    // La raíz se lleva también a los huérfanos por puntero parent.
+    let t = Instant::now();
+    let eliminadas = escena.delete_subtree(raiz);
+    let ms_raiz = t.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(eliminadas.len(), 1 + HUERFANOS, "{eliminadas:?}");
+    for huerfano in &huerfanos {
+        assert!(escena.get_entity(*huerfano).is_none());
+    }
+    assert_eq!(escena.entities.len(), base);
+
+    eprintln!(
+        "Teardown SceneState real: {HIJOS} hijos objeto a objeto en {ms_hijos:.1} ms; \
+         raíz+{HUERFANOS} huérfanos en {ms_raiz:.1} ms"
+    );
+    // Umbral honesto, medido en debug en la VM de desarrollo:
+    // con el índice completo (huérfanos + posición de hermano)
+    // 201 ms; solo quitando el barrido de huérfanos pero dejando
+    // el `retain` de la lista de hermanos, 7,0 s; el barrido
+    // original sumaba además n²/2 comprobaciones de pertenencia.
+    // 3 s deja margen amplio a CI compartida sin tapar el O(n²).
+    assert!(
+        ms_hijos < 3_000.0,
+        "teardown de {HIJOS} objetos debe tardar segundos, tardó {ms_hijos:.1} ms"
+    );
+}

@@ -8948,6 +8948,132 @@ public static int UiSetPivot(ulong entityId, float x, float y)
 
     private static void SondaWillRender() => _sondaCallbackWillRender++;
 
+
+    // Sonda idempotencia de registros + reaplicación de colecciones
+    // (.142 peces): Register→Unregister→Register antes de leer/
+    // drenar no duplica (GraphicRegistry ni las tres colas de
+    // CanvasUpdateRegistry) y ApplySoloReferenciasNulas rellena
+    // los elementos null de arrays/listas vivos sin pisar los
+    // presentes ni su identidad. Acción 5, idempotente por flag;
+    // los conteos son medidos sobre los objetos sonda.
+    private sealed class GraficoSondaCanvas : UnityEngine.UI.Graphic
+    {
+        public int Reconstrucciones;
+
+        public override void Rebuild(UnityEngine.UI.CanvasUpdate executing)
+            => Reconstrucciones++;
+    }
+
+    private sealed class AnidadaSondaColecciones
+    {
+        public UnityEngine.GameObject? dentro;
+        public int valor;
+    }
+
+    private sealed class ObjetivoSondaColecciones
+    {
+        public UnityEngine.GameObject?[] refs = Array.Empty<UnityEngine.GameObject?>();
+        public List<UnityEngine.GameObject?> lista = new();
+        public AnidadaSondaColecciones?[] anidadas =
+            Array.Empty<AnidadaSondaColecciones?>();
+        public string identidad = "";
+    }
+
+    private static bool _sondaIdempotenciaHecha;
+    private static readonly Dictionary<string, object?> _sondaIdempotencia = new();
+
+    private static void EjecutarSondaIdempotencia(ulong raiz, ulong hijo, ulong suelta)
+    {
+        var r = _sondaIdempotencia;
+        r.Clear();
+
+        // GraphicRegistry: alta→baja→alta antes de leer = una copia;
+        // baja→lectura = cero; alta tras la limpieza = una otra vez.
+        var grafico = new GraficoSondaCanvas();
+        int ContarGrafico()
+        {
+            int n = 0;
+            foreach (var g in UnityEngine.UI.GraphicRegistry
+                         .GetGraphicsForCanvas(null!))
+                if (ReferenceEquals(g, grafico))
+                    n++;
+            return n;
+        }
+        UnityEngine.UI.GraphicRegistry.RegisterGraphicForCanvas(null!, grafico);
+        UnityEngine.UI.GraphicRegistry.UnregisterGraphicForCanvas(null!, grafico);
+        UnityEngine.UI.GraphicRegistry.RegisterGraphicForCanvas(null!, grafico);
+        r["registro_grafico_tras_realta"] = ContarGrafico();
+        UnityEngine.UI.GraphicRegistry.UnregisterGraphicForCanvas(null!, grafico);
+        r["registro_grafico_tras_baja"] = ContarGrafico();
+        UnityEngine.UI.GraphicRegistry.RegisterGraphicForCanvas(null!, grafico);
+        r["registro_grafico_realta_tras_limpieza"] = ContarGrafico();
+        UnityEngine.UI.GraphicRegistry.UnregisterGraphicForCanvas(null!, grafico);
+        _ = ContarGrafico();
+
+        // CanvasUpdateRegistry: misma secuencia en las tres colas;
+        // la fase debe reconstruir cada elemento una sola vez.
+        var elementoLayout = new ElementoSondaCanvas();
+        var elementoGrafico = new ElementoSondaCanvas();
+        var graficoSucio = new GraficoSondaCanvas();
+        UnityEngine.UI.CanvasUpdateRegistry
+            .RegisterCanvasElementForLayoutRebuild(elementoLayout);
+        UnityEngine.UI.CanvasUpdateRegistry
+            .UnRegisterCanvasElementForRebuild(elementoLayout);
+        UnityEngine.UI.CanvasUpdateRegistry
+            .RegisterCanvasElementForLayoutRebuild(elementoLayout);
+        UnityEngine.UI.CanvasUpdateRegistry
+            .RegisterCanvasElementForGraphicRebuild(elementoGrafico);
+        UnityEngine.UI.CanvasUpdateRegistry
+            .UnRegisterCanvasElementForRebuild(elementoGrafico);
+        UnityEngine.UI.CanvasUpdateRegistry
+            .RegisterCanvasElementForGraphicRebuild(elementoGrafico);
+        graficoSucio.SetVerticesDirty();
+        UnityEngine.UI.CanvasUpdateRegistry
+            .UnRegisterCanvasElementForRebuild(graficoSucio);
+        graficoSucio.SetVerticesDirty();
+        UnityEngine.UI.CanvasUpdateRegistry.instance.EjecutarFaseCanvas(false);
+        r["rebuild_layout_tras_realta"] = elementoLayout.RebuildLayout;
+        r["rebuild_grafico_tras_realta"] = elementoGrafico.RebuildPreRender;
+        r["rebuild_sucio_tras_realta"] = graficoSucio.Reconstrucciones;
+
+        // Colecciones vivas: null se rellena, presente no se pisa.
+        var existente = UnityEngine.GameObject.GetOrCreate(suelta, "SondaSueltaDdol");
+        var anidadaViva = new AnidadaSondaColecciones { dentro = null, valor = 7 };
+        var objetivo = new ObjetivoSondaColecciones
+        {
+            refs = new UnityEngine.GameObject?[] { existente, null, null },
+            lista = new List<UnityEngine.GameObject?> { null, existente },
+            anidadas = new AnidadaSondaColecciones?[] { anidadaViva, null },
+            identidad = "viva",
+        };
+        string sobre = "{\"identidad\":\"autorada\","
+            + "\"refs\":[{\"$ref\":{\"entity\":" + hijo + "}},"
+            + "{\"$ref\":{\"entity\":" + raiz + "}},null],"
+            + "\"lista\":[{\"$ref\":{\"entity\":" + raiz + "}},"
+            + "{\"$ref\":{\"entity\":" + hijo + "}}],"
+            + "\"anidadas\":[{\"dentro\":{\"$ref\":{\"entity\":" + hijo
+            + "}},\"valor\":99},"
+            + "{\"dentro\":{\"$ref\":{\"entity\":" + raiz
+            + "}},\"valor\":5}]}";
+        using var doc = JsonDocument.Parse(sobre);
+        Hosting.SerializedFields.ApplySoloReferenciasNulas(
+            objetivo, doc.RootElement, (_, _) => { });
+        r["refs0_misma_identidad"] = ReferenceEquals(objetivo.refs[0], existente);
+        r["refs1_entidad"] = (long)(objetivo.refs[1]?.EntityId ?? 0);
+        r["refs2_sigue_nula"] = objetivo.refs[2] is null;
+        r["lista0_entidad"] = (long)(objetivo.lista[0]?.EntityId ?? 0);
+        r["lista1_misma_identidad"] = ReferenceEquals(objetivo.lista[1], existente);
+        r["anidada0_misma_identidad"] =
+            ReferenceEquals(objetivo.anidadas[0], anidadaViva);
+        r["anidada0_dentro_entidad"] =
+            (long)(objetivo.anidadas[0]?.dentro?.EntityId ?? 0);
+        r["anidada0_valor_vivo"] = objetivo.anidadas[0]?.valor ?? -1;
+        r["anidada1_valor"] = objetivo.anidadas[1]?.valor ?? -1;
+        r["anidada1_dentro_entidad"] =
+            (long)(objetivo.anidadas[1]?.dentro?.EntityId ?? 0);
+        r["identidad_viva"] = objetivo.identidad;
+    }
+
     /// <summary>
     /// Export opcional (sonda E2E Canvas/DDOL): acciones
     /// idempotentes (el protocolo de búfer invoca dos veces):
@@ -8992,6 +9118,11 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                         .UnRegisterCanvasElementForRebuild(_sondaElementoGrafico);
                     _sondaPreparada = false;
                     _sondaLegacyHecha = false;
+                    _sondaIdempotenciaHecha = false;
+                    break;
+                case 5 when !_sondaIdempotenciaHecha:
+                    _sondaIdempotenciaHecha = true;
+                    EjecutarSondaIdempotencia(raiz, hijo, suelta);
                     break;
                 case 4 when !_sondaLegacyHecha:
                     // Simula DLL nueva + motor anterior: nadie anunció
@@ -9024,6 +9155,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["grafico_completado"] = _sondaElementoGrafico.GraficoCompletado,
                     ["fallos_ultima_fase"] =
                         UnityEngine.UI.CanvasUpdateRegistry.UltimosFallosFase,
+                    ["idempotencia"] = _sondaIdempotencia,
                     ["ddol_raiz"] = UnityEngine.Object.IsDontDestroyOnLoad(goRaiz),
                     ["ddol_hijo"] = UnityEngine.Object.IsDontDestroyOnLoad(goHijo),
                     ["ddol_hijo_componente"] =

@@ -5045,6 +5045,34 @@ pub struct SceneState {
     /// directamente (push/retain en tests de canvas_ui.rs). Usar
     /// siempre `ensure_index`/`index_lookup` antes de leerlo.
     id_index: std::cell::RefCell<HashMap<u64, usize>>,
+    /// Índice padre -> hijos por puntero `parent` (la autoridad
+    /// para huérfanos no listados en `children`), con la longitud
+    /// de `entities` al construirlo. Perezoso: se construye en el
+    /// primer `delete_subtree` y se reutiliza mientras la longitud
+    /// coincida; `get_entity_mut` lo invalida (cualquier mutación
+    /// por la API puede tocar `parent`), igual que la sustitución
+    /// completa y la reexpansión de prefab. Sin él, cada
+    /// `delete_subtree` barría `entities` entero buscando
+    /// huérfanos y un teardown objeto a objeto quedaba O(n²).
+    /// Residuo declarado, como en `id_index`: mutar
+    /// `entities[i].parent` directamente sin cambiar la longitud
+    /// no se detecta; la vía API (`get_entity_mut`) sí invalida.
+    hijos_por_padre: std::cell::RefCell<Option<IndiceHijos>>,
+}
+
+/// Índice de jerarquía para bajas acotadas (ver
+/// `SceneState::hijos_por_padre`): hijos por puntero `parent`,
+/// posición de cada hijo en la lista `children` de su padre
+/// (desvincular un hermano entre miles era `retain` O(hermanos)
+/// por baja, el otro término cuadrático del teardown medido) y
+/// los ids listados más de una vez, que caen al `retain` clásico
+/// para conservar la semántica exacta con listas inconsistentes.
+#[derive(Debug, Clone)]
+struct IndiceHijos {
+    len: usize,
+    por_padre: HashMap<u64, Vec<u64>>,
+    posicion: HashMap<u64, (u64, usize)>,
+    duplicados: std::collections::HashSet<u64>,
 }
 
 impl Default for SceneState {
@@ -5063,6 +5091,7 @@ impl Default for SceneState {
             shaders_reloaded_flag: false,
             transform_store: std::cell::RefCell::new(crate::transforms::TransformStore::new()),
             id_index: std::cell::RefCell::new(HashMap::new()),
+            hijos_por_padre: std::cell::RefCell::new(None),
         }
     }
 }
@@ -5128,9 +5157,25 @@ pub fn parsear_escena(json: &str) -> Result<(u32, Vec<EntityData>), String> {
     // ni clon del subárbol `entities`: con corpus de miles de
     // entidades ese doble parseo era el término dominante medido
     // de la fase de carga (sonda A→B→A .142: segundos en debug).
+    // Tolerancia histórica de la versión: cualquier valor que no
+    // sea un entero u32 válido (null, string, float, negativo,
+    // >u32, objeto…) se lee como 0 —formato anterior a la fase—,
+    // como hacía el parseo por `Value` con `as_u64` antes del
+    // parseo directo. Solo este campo se materializa como `Value`;
+    // `entities` sigue parseando directo sin árbol intermedio.
+    fn version_tolerante<'de, D>(deserializer: D) -> Result<u32, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let valor = serde_json::Value::deserialize(deserializer)?;
+        Ok(valor
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0))
+    }
     #[derive(Deserialize)]
     struct EscenaArchivo {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "version_tolerante")]
         ui_schema_version: u32,
         entities: Option<Vec<EntityData>>,
     }
@@ -5539,6 +5584,43 @@ impl SceneState {
         None
     }
 
+    /// Invalida el índice padre->hijos: la próxima baja lo
+    /// reconstruye una vez O(n) y las siguientes vuelven a ser
+    /// acotadas al subárbol.
+    fn invalidar_indice_hijos(&self) {
+        *self.hijos_por_padre.borrow_mut() = None;
+    }
+
+    /// Construye el índice padre->hijos si falta o si la longitud
+    /// de `entities` cambió desde que se construyó (push/retain
+    /// externos o internos sin invalidación explícita).
+    fn ensure_indice_hijos(&self) {
+        let vigente = matches!(
+            &*self.hijos_por_padre.borrow(),
+            Some(indice) if indice.len == self.entities.len()
+        );
+        if vigente {
+            return;
+        }
+        let mut indice = IndiceHijos {
+            len: self.entities.len(),
+            por_padre: HashMap::new(),
+            posicion: HashMap::new(),
+            duplicados: std::collections::HashSet::new(),
+        };
+        for e in &self.entities {
+            if let Some(pid) = e.parent {
+                indice.por_padre.entry(pid).or_default().push(e.id);
+            }
+            for (pos, hijo) in e.children.iter().enumerate() {
+                if indice.posicion.insert(*hijo, (e.id, pos)).is_some() {
+                    indice.duplicados.insert(*hijo);
+                }
+            }
+        }
+        *self.hijos_por_padre.borrow_mut() = Some(indice);
+    }
+
     pub fn create_entity(&mut self, name: String, components: Vec<String>) -> u64 {
         let id = self.next_entity_id;
         self.next_entity_id += 1;
@@ -5548,6 +5630,11 @@ impl SceneState {
         let pos = self.entities.len();
         self.entities.push(EntityData::new(id, name, components));
         self.id_index.borrow_mut().insert(id, pos);
+        // La entidad nueva nace sin padre: el índice de hijos sigue
+        // válido, solo cambia la longitud registrada.
+        if let Some(indice) = &mut *self.hijos_por_padre.borrow_mut() {
+            indice.len = self.entities.len();
+        }
         id
     }
 
@@ -5904,49 +5991,95 @@ impl SceneState {
     /// desvincula de la lista de hijos de su padre; los vínculos
     /// internos del subárbol mueren con sus entidades.
     pub fn delete_subtree(&mut self, id: u64) -> Vec<u64> {
+        self.ensure_indice_hijos();
+        // Desvincular de la lista del padre sin pasar por
+        // `get_entity_mut`, que invalidaría el índice en cada baja
+        // y devolvería el teardown a O(n²). Con la posición
+        // indexada es `swap_remove` O(1) validado contra la lista
+        // real; sin entrada para ese padre, el índice prueba que
+        // no está listado (huérfano por puntero) y no se barre la
+        // lista de hermanos. Listados duplicados o posición que
+        // no valida: `retain` clásico, semántica exacta.
         if let Some(pid) = self.get_entity(id).and_then(|e| e.parent) {
-            if let Some(p) = self.get_entity_mut(pid) {
-                p.children.retain(|&c| c != id);
+            let mut desvinculado = false;
+            let mut barrer = false;
+            {
+                let mut indice_ref = self.hijos_por_padre.borrow_mut();
+                if let Some(indice) = &mut *indice_ref {
+                    if indice.duplicados.contains(&id) {
+                        barrer = true;
+                    } else if let Some(&(padre_indexado, pos)) = indice.posicion.get(&id) {
+                        if padre_indexado == pid {
+                            if let Some(ppos) = self.index_lookup(pid) {
+                                if let Some(p) = self.entities.get_mut(ppos) {
+                                    if p.children.get(pos) == Some(&id) {
+                                        p.children.swap_remove(pos);
+                                        if let Some(&movido) = p.children.get(pos) {
+                                            indice.posicion.insert(movido, (pid, pos));
+                                        }
+                                        desvinculado = true;
+                                    } else {
+                                        barrer = true;
+                                    }
+                                }
+                            }
+                        }
+                        // Listado bajo otro padre: en este no está.
+                    }
+                    // Sin entrada: no listado en ningún padre.
+                }
+            }
+            if barrer && !desvinculado {
+                if let Some(ppos) = self.index_lookup(pid) {
+                    if let Some(p) = self.entities.get_mut(ppos) {
+                        p.children.retain(|&c| c != id);
+                    }
+                }
+                // La posición indexada ya no describe las listas:
+                // reconstruir en la próxima baja.
+                self.invalidar_indice_hijos();
+                self.ensure_indice_hijos();
             }
         }
-        // Descendientes por `children` Y por puntero `parent`: si ambas
-        // listas discrepan (escena importada/editada a mano), seguir
-        // solo `children` dejaba hijos vivos con el padre borrado.
-        // Sin construir un mapa padre->hijos de TODA la escena en
-        // cada Destroy (O(n) con asignaciones por llamada; un
-        // teardown destruyendo objeto a objeto quedaba O(n²) con
-        // constante alta): primero el subárbol por `children`, y
-        // después barridos simples buscando huérfanos cuyo `parent`
-        // apunte a lo ya borrado, hasta que no aparezca ninguno.
+        // Descendientes por `children` Y por puntero `parent`: si
+        // ambas listas discrepan (escena importada/editada a mano),
+        // seguir solo `children` dejaba hijos vivos con el padre
+        // borrado. Los huérfanos salen del índice padre->hijos
+        // (construido una vez, reutilizado entre bajas), no de un
+        // barrido de `entities` por llamada: la baja queda acotada
+        // al subárbol. También con id inexistente: los huérfanos
+        // que apuntan a él se borran, como con el barrido anterior.
         let mut removed = Vec::new();
         let mut vistos: std::collections::HashSet<u64> = std::collections::HashSet::new();
         let mut stack = vec![id];
-        loop {
-            while let Some(curr) = stack.pop() {
-                if !vistos.insert(curr) {
-                    continue;
-                }
-                let Some(e) = self.get_entity(curr) else {
-                    continue;
-                };
-                stack.extend(e.children.iter().copied());
-                if self.remove_at_index(curr) {
-                    removed.push(curr);
-                }
+        while let Some(curr) = stack.pop() {
+            if !vistos.insert(curr) {
+                continue;
             }
-            // Huérfanos por puntero parent no listados en children.
-            let mut nuevos = false;
-            for e in &self.entities {
-                if let Some(pid) = e.parent {
-                    if vistos.contains(&pid) && !vistos.contains(&e.id) {
-                        stack.push(e.id);
-                        nuevos = true;
+            {
+                let indice = self.hijos_por_padre.borrow();
+                if let Some(indice) = &*indice {
+                    if let Some(hijos) = indice.por_padre.get(&curr) {
+                        stack.extend(hijos.iter().copied());
                     }
                 }
             }
-            if !nuevos {
-                break;
+            let Some(e) = self.get_entity(curr) else {
+                continue;
+            };
+            stack.extend(e.children.iter().copied());
+            if self.remove_at_index(curr) {
+                removed.push(curr);
             }
+        }
+        // El índice queda como superconjunto válido: las entradas
+        // de lo borrado apuntan a ids que ya no existen y el
+        // recorrido los salta (`get_entity` None); solo se
+        // actualiza la longitud registrada. Reutilizar un id
+        // borrado exige sustitución completa o mutación por la API,
+        // y ambas invalidan el índice.
+        if let Some(indice) = &mut *self.hijos_por_padre.borrow_mut() {
+            indice.len = self.entities.len();
         }
         removed
     }
@@ -6471,6 +6604,9 @@ pub fn remapear_referencias_clon(ent: &mut EntityData, mapa: &std::collections::
     }
 
     pub fn get_entity_mut(&mut self, id: u64) -> Option<&mut EntityData> {
+        // Cualquier mutación por esta vía puede tocar `parent`:
+        // el índice padre->hijos se reconstruye en la próxima baja.
+        self.invalidar_indice_hijos();
         let pos = self.index_lookup(id)?;
         self.entities.get_mut(pos)
     }
@@ -6840,6 +6976,7 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
         }
         Self::reparar_mesh_collider_legado(&mut entities);
         self.entities = entities;
+        self.invalidar_indice_hijos();
         self.next_entity_id = self.entities.iter().map(|e| e.id).max().unwrap_or(0) + 1;
 
         // Registro de LightProbes (PS-5): el mundo se sustituye de
@@ -7189,6 +7326,9 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
         avisos: &mut Vec<String>,
     ) {
         use std::collections::HashSet;
+        // Muta `entities` directamente (retain/reemplazo en sitio):
+        // el índice padre->hijos no puede fiarse de la longitud.
+        self.invalidar_indice_hijos();
 
         // 1. Despegar las raíces añadidas con el mismo criterio que
         // `calcular_diff_prefab`: recorriendo solo la parte vinculada,
@@ -7602,6 +7742,9 @@ pub fn reparar_mesh_collider_legado(entities: &mut [EntityData]) {
     /// de escena de las que siguen en el asset, crea las nuevas y elimina las
     /// que ya no están. La raíz conserva transform, padre externo y vínculo.
     fn reexpandir_instancia(&mut self, raiz_id: u64, prefab: &crate::prefab::Prefab) {
+        // Como `reexpandir_con_overrides`: mutación directa de
+        // `entities`, índice padre->hijos invalidado.
+        self.invalidar_indice_hijos();
         use crate::prefab::recorrer_subarbol;
         use std::collections::{HashMap, HashSet};
 
@@ -8607,6 +8750,35 @@ mod tests {
     }
 
     #[test]
+    fn delete_subtree_indice_se_invalida_al_mutar_parent_por_api() {
+        let mut scene = SceneState::new();
+        let p = scene.create_entity("P".into(), vec!["Transform".into()]);
+        let c = scene.create_entity("C".into(), vec!["Transform".into()]);
+        let dummy = scene.create_entity("Dummy".into(), vec!["Transform".into()]);
+        // Primera baja: construye el índice padre->hijos.
+        assert_eq!(scene.delete_subtree(dummy), vec![dummy]);
+        // Mutación de `parent` por la API con el índice ya vivo:
+        // debe invalidarlo o el huérfano sobreviviría a la baja.
+        scene.get_entity_mut(c).unwrap().parent = Some(p);
+        let removed = scene.delete_subtree(p);
+        assert!(removed.contains(&p) && removed.contains(&c), "{removed:?}");
+        assert!(scene.get_entity(c).is_none());
+    }
+
+    #[test]
+    fn delete_subtree_id_inexistente_borra_huerfanos_que_apuntan_a_el() {
+        // Semántica del barrido anterior, conservada con el índice:
+        // borrar un id que ya no existe limpia los huérfanos cuyo
+        // `parent` apunta a él.
+        let mut scene = SceneState::new();
+        let c = scene.create_entity("C".into(), vec!["Transform".into()]);
+        scene.get_entity_mut(c).unwrap().parent = Some(999_999);
+        let removed = scene.delete_subtree(999_999);
+        assert_eq!(removed, vec![c]);
+        assert!(scene.get_entity(c).is_none());
+    }
+
+    #[test]
     fn test_orphan_entity_is_treated_as_root_not_dropped() {
         // Un padre inexistente no debe hacer desaparecer al hijo de la escena.
         let mut scene = SceneState::new();
@@ -9052,6 +9224,37 @@ mod tests {
         let (_, ents_array) =
             parsear_escena(&serde_json::to_string(&vec![valor_array]).unwrap()).unwrap();
         assert!(ents_array[0].camera.as_ref().unwrap().is_main);
+    }
+
+    #[test]
+    fn parsear_escena_version_ui_tolerante_como_antes() {
+        // Antes del parseo directo, la versión salía de un `Value`
+        // con `as_u64`: null/string/float/negativo/>u32/objeto
+        // caían a 0 sin tumbar la carga. El parseo directo a u32
+        // convirtió eso en error de escena entera; se restaura la
+        // tolerancia sin perder el parseo directo de entities.
+        for (crudo, esperada) in [
+            ("2", 2),
+            ("0", 0),
+            ("4294967295", u32::MAX),
+            ("null", 0),
+            ("\"2\"", 0),
+            ("2.0", 0),
+            ("-1", 0),
+            ("4294967296", 0),
+            ("true", 0),
+            ("{}", 0),
+            ("[]", 0),
+        ] {
+            let json = format!(r#"{{"ui_schema_version":{crudo},"entities":[]}}"#);
+            let (version, ents) = parsear_escena(&json)
+                .unwrap_or_else(|e| panic!("versión {crudo} no debe tumbar la carga: {e}"));
+            assert_eq!(version, esperada, "versión cruda {crudo}");
+            assert!(ents.is_empty());
+        }
+        // Sin campo: 0, como antes.
+        let (version, _) = parsear_escena(r#"{"entities":[]}"#).unwrap();
+        assert_eq!(version, 0);
     }
 
     #[test]

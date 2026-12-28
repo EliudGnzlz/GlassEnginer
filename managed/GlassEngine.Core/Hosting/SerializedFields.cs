@@ -131,6 +131,98 @@ internal static class SerializedFields
            && !typeof(System.Collections.IEnumerable).IsAssignableFrom(tipo)
            && !typeof(Delegate).IsAssignableFrom(tipo);
 
+
+    /// <summary>
+    /// Reaplicación solo-referencias-nulas sobre una colección ya
+    /// existente (array o List&lt;&gt;): la colección viva es estado
+    /// (identidad y elementos ya presentes no se pisan jamás), pero
+    /// sus elementos a null sí se rellenan desde el sobre —una
+    /// referencia dentro de un array/lista que en la primera pasada
+    /// aún no existía quedaba null para siempre porque
+    /// <see cref="EsAnidadaRellenable"/> excluye IEnumerable—.
+    /// Elemento anidado presente: se rellena por dentro, como la
+    /// clase anidada suelta (incluido el `data` de un sobre
+    /// [SerializeReference] ya instanciado). Colección dentro de
+    /// colección: recursión con las mismas reglas. Solo hasta la
+    /// longitud viva: no se resucitan elementos que el código
+    /// quitó ni se alarga la colección.
+    /// </summary>
+    private static void RellenarColeccionExistente(object actual, Type tipo,
+        JsonElement valor, Action<string, string> warnOnce,
+        Func<JsonElement, Type, object?>? resolverReferencias)
+    {
+        if (valor.ValueKind != JsonValueKind.Array || actual is not IList lista)
+            return;
+        Type? elemento = tipo.IsArray
+            ? tipo.GetElementType()
+            : EsLista(tipo, out Type elementoLista) ? elementoLista : null;
+        if (elemento is null)
+            return;
+        int n = Math.Min(lista.Count, valor.GetArrayLength());
+        for (int i = 0; i < n; i++)
+        {
+            JsonElement item = valor[i];
+            object? elem = lista[i];
+            if (elem is null)
+            {
+                if (item.ValueKind == JsonValueKind.Null)
+                    continue;
+                try
+                {
+                    Type destino = Nullable.GetUnderlyingType(elemento) ?? elemento;
+                    object? convertido = Convertir(item, destino, warnOnce,
+                        resolverReferencias);
+                    if (convertido is not null)
+                        lista[i] = convertido;
+                }
+                catch (Exception ex)
+                {
+                    warnOnce($"fields|coleccion|{elemento.FullName}|{i}",
+                        $"campos serializados: elemento {i} de {tipo.Name} ({elemento.Name}) no admite el valor JSON {item.ValueKind}: {ex.Message}; se deja en null");
+                }
+                continue;
+            }
+            if (elem is UnityEventBase eventoExistente
+                && item.ValueKind == JsonValueKind.Object)
+            {
+                // Como el campo UnityEvent suelto: fusionar los
+                // persistentes sin sustituir la instancia viva.
+                try
+                {
+                    if (Convertir(item, elemento, warnOnce, resolverReferencias)
+                            is UnityEventBase nuevo
+                        && !ReferenceEquals(nuevo, eventoExistente))
+                    {
+                        eventoExistente.Persistentes.Clear();
+                        eventoExistente.Persistentes.AddRange(nuevo.Persistentes);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    warnOnce($"fields|coleccion|{elemento.FullName}|{i}",
+                        $"campos serializados: elemento {i} de {tipo.Name} ({elemento.Name}) no admite el valor JSON {item.ValueKind}: {ex.Message}; se ignora");
+                }
+            }
+            else if (EsSobreReferenciado(item, out _, out _, out _, out _,
+                         out JsonElement datos)
+                     && datos.ValueKind == JsonValueKind.Object)
+            {
+                AplicarMiembros(elem, datos, warnOnce, resolverReferencias,
+                    soloReferenciasNulas: true);
+            }
+            else if (EsAnidadaRellenable(elemento, item))
+            {
+                AplicarMiembros(elem, item, warnOnce, resolverReferencias,
+                    soloReferenciasNulas: true);
+            }
+            else if (elemento.IsArray || EsLista(elemento, out _))
+            {
+                RellenarColeccionExistente(elem, elemento, item, warnOnce,
+                    resolverReferencias);
+            }
+        }
+    }
+
     [ThreadStatic]
     private static Stack<Dictionary<long, object>>? s_pilaReferenciados;
 
@@ -350,6 +442,9 @@ internal static class SerializedFields
                 if (EsAnidadaRellenable(campo.FieldType, propiedad.Value))
                     AplicarMiembros(actual, propiedad.Value, warnOnce,
                         resolverReferencias, soloReferenciasNulas: true);
+                else
+                    RellenarColeccionExistente(actual, campo.FieldType,
+                        propiedad.Value, warnOnce, resolverReferencias);
                 continue;
             }
 
@@ -440,6 +535,9 @@ internal static class SerializedFields
                 if (EsAnidadaRellenable(tipoMiembro, valor))
                     AplicarMiembros(existente, valor, warnOnce,
                         resolverReferencias, soloReferenciasNulas: true);
+                else
+                    RellenarColeccionExistente(existente, tipoMiembro,
+                        valor, warnOnce, resolverReferencias);
                 return true;
             }
             object? convertido = Convertir(valor, tipoMiembro, warnOnce, resolverReferencias);
@@ -501,6 +599,9 @@ internal static class SerializedFields
                 if (EsAnidadaRellenable(propiedad.PropertyType, valor))
                     AplicarMiembros(existente, valor, warnOnce,
                         resolverReferencias, soloReferenciasNulas: true);
+                else
+                    RellenarColeccionExistente(existente, propiedad.PropertyType,
+                        valor, warnOnce, resolverReferencias);
                 return true;
             }
             object? convertido = Convertir(valor, propiedad.PropertyType, warnOnce, resolverReferencias);
