@@ -333,8 +333,8 @@ namespace GlassEngine.Core.Scripts
             // lanza ni los pendientes quedan en caché sin
             // inicializar; al re-resolver, todo nace completo.
             string soJsonFalla = soJson.Replace(
-                "\"m_Contenedor\":{\"$ref\":{\"fileID\":100}}",
-                "\"m_Lanzar\":true,\"m_Contenedor\":{\"$ref\":{\"fileID\":100}}");
+                "\"name\":\"SondaSoHijo\"",
+                "\"name\":\"SondaSoFalla\"");
             bool lanzo = false;
             try
             {
@@ -387,7 +387,7 @@ namespace GlassEngine.Core.Scripts
         public override void OnEnable()
         {
             OnEnableVeces++;
-            if (m_Lanzar)
+            if (name == "SondaSoFalla")
                 throw new System.InvalidOperationException("sonda .146");
             ParametrosVistos = m_Contenedor?.m_Parametros.Count ?? -1;
         }
