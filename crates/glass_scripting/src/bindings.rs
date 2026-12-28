@@ -448,15 +448,12 @@ pub extern "C" fn get_parent(entity_id: u64) -> u64 {
 
 /// Número de hijos directos de la entidad (F-Dungeon).
 pub extern "C" fn get_child_count(entity_id: u64) -> i32 {
-    crate::bridge::read_entity_children(entity_id).len() as i32
+    crate::bridge::read_entity_child_count(entity_id) as i32
 }
 
 /// Id del hijo `index` de la entidad (F-Dungeon); 0 si no existe.
 pub extern "C" fn get_child(entity_id: u64, index: u32) -> u64 {
-    crate::bridge::read_entity_children(entity_id)
-        .get(index as usize)
-        .copied()
-        .unwrap_or(0)
+    crate::bridge::read_entity_child(entity_id, index as usize).unwrap_or(0)
 }
 
 /// Nombre real de la entidad (F-Dungeon), con el patrón de búfer

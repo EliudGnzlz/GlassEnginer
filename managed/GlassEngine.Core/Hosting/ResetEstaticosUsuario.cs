@@ -95,6 +95,29 @@ internal static class ResetEstaticosUsuario
     private static readonly Dictionary<FieldInfo, object?> Iniciales = new();
     private static readonly HashSet<Type> Capturados = new();
 
+    // Cachés de reflexión por ensamblado/tipo: el reset corre en
+    // cada Play y cada Stop, y re-enumerar los tipos del
+    // ensamblado (con anidados) y los campos estáticos/delegado de
+    // cada tipo en cada pasada era trabajo repetido O(tipos) con
+    // constante alta dentro del destroy de Stop. Los ensamblados
+    // no se descargan en este motor (ver cabecera), así que la
+    // caché vive lo que el proceso; un proyecto recompilado es un
+    // Assembly nuevo con su entrada propia.
+    private static readonly Dictionary<Assembly, List<Type>> TiposCache = new();
+    private static readonly Dictionary<Assembly, List<Type>> FachadaDelegadosCache = new();
+    private static readonly Dictionary<Type, FieldInfo[]> CamposEstaticosCache = new();
+    private static readonly Dictionary<Type, FieldInfo[]> CamposDelegadoCache = new();
+
+    private static FieldInfo[] CamposEstaticosDe(Type tipo)
+    {
+        if (!CamposEstaticosCache.TryGetValue(tipo, out FieldInfo[]? campos))
+        {
+            campos = tipo.GetFields(FlagsEstaticos);
+            CamposEstaticosCache[tipo] = campos;
+        }
+        return campos;
+    }
+
     private static int CapturarIniciales(
         IReadOnlyList<Type> tipos, Action<int, string> log)
     {
@@ -106,7 +129,7 @@ internal static class ResetEstaticosUsuario
             if (Capturados.Contains(tipo))
                 continue;
             bool completo = true;
-            foreach (FieldInfo campo in tipo.GetFields(FlagsEstaticos))
+            foreach (FieldInfo campo in CamposEstaticosDe(tipo))
             {
                 if (campo.IsLiteral || Iniciales.ContainsKey(campo))
                     continue;
@@ -147,7 +170,7 @@ internal static class ResetEstaticosUsuario
                 continue;
             tocados++;
             bool snapshotAplicado = false;
-            foreach (FieldInfo campo in tipo.GetFields(FlagsEstaticos))
+            foreach (FieldInfo campo in CamposEstaticosDe(tipo))
             {
                 if (campo.IsLiteral)
                     continue; // const: no hay estado que reiniciar
@@ -333,6 +356,8 @@ internal static class ResetEstaticosUsuario
     /// cargables se saltan sin tumbar el reset entero.</summary>
     public static List<Type> TiposDe(Assembly assembly)
     {
+        if (TiposCache.TryGetValue(assembly, out List<Type>? cacheados))
+            return cacheados;
         Type[] raices;
         try
         {
@@ -358,6 +383,7 @@ internal static class ResetEstaticosUsuario
                          BindingFlags.Public | BindingFlags.NonPublic))
                 pila.Push(anidado);
         }
+        TiposCache[assembly] = todos;
         return todos;
     }
 
@@ -367,6 +393,8 @@ internal static class ResetEstaticosUsuario
     // delegados son callbacks nativos y no se tocan.
     private static List<Type> TiposFachadaConDelegados(Assembly fachada)
     {
+        if (FachadaDelegadosCache.TryGetValue(fachada, out List<Type>? cacheados))
+            return cacheados;
         var lista = new List<Type>();
         foreach (Type tipo in TiposDe(fachada))
         {
@@ -374,24 +402,32 @@ internal static class ResetEstaticosUsuario
             if (ns == "UnityEngine" || ns.StartsWith("UnityEngine.", StringComparison.Ordinal))
                 lista.Add(tipo);
         }
+        FachadaDelegadosCache[fachada] = lista;
         return lista;
     }
 
-    private static IEnumerable<FieldInfo> CamposDelegadoEstaticos(Type tipo)
+    private static FieldInfo[] CamposDelegadoEstaticos(Type tipo)
     {
-        if (tipo.ContainsGenericParameters)
-            yield break;
-        foreach (FieldInfo campo in tipo.GetFields(FlagsEstaticos))
+        if (CamposDelegadoCache.TryGetValue(tipo, out FieldInfo[]? cacheados))
+            return cacheados;
+        var lista = new List<FieldInfo>();
+        if (!tipo.ContainsGenericParameters)
         {
-            // Un delegado static readonly (ExecuteEvents.*Handler)
-            // no puede recibir suscriptores: += sobre readonly es
-            // ilegal fuera del .cctor. Y reescribirlo por reflexión
-            // lanza FieldAccessException en .NET Core.
-            if (campo.IsInitOnly || campo.IsLiteral)
-                continue;
-            if (typeof(Delegate).IsAssignableFrom(campo.FieldType))
-                yield return campo;
+            foreach (FieldInfo campo in CamposEstaticosDe(tipo))
+            {
+                // Un delegado static readonly (ExecuteEvents.*Handler)
+                // no puede recibir suscriptores: += sobre readonly es
+                // ilegal fuera del .cctor. Y reescribirlo por reflexión
+                // lanza FieldAccessException en .NET Core.
+                if (campo.IsInitOnly || campo.IsLiteral)
+                    continue;
+                if (typeof(Delegate).IsAssignableFrom(campo.FieldType))
+                    lista.Add(campo);
+            }
         }
+        FieldInfo[] resultado = lista.ToArray();
+        CamposDelegadoCache[tipo] = resultado;
+        return resultado;
     }
 
     private static bool EsDelProyecto(Delegate entrada, Assembly proyecto)

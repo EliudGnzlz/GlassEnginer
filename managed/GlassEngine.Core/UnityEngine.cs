@@ -2169,11 +2169,14 @@ namespace UnityEngine
             var resultado = new System.Collections.Generic.List<Object>();
             if (type is null) return resultado;
 
-            foreach (var host in MonoBehaviourRegistry.All)
+            // Por el índice de tipos del registro: buscar un tipo
+            // ausente o tardío no barre todos los hosts (en teardown,
+            // cada OnDisable que busca un manager ya destruido
+            // pagaba O(hosts) y el Stop quedaba O(n²)).
+            foreach (var host in MonoBehaviourRegistry.CandidatosPorTipo(type))
             {
                 var w = host?.Wrapped;
                 if (w is null || w.Destruido) continue;
-                if (!type.IsInstanceOfType(w)) continue;
 
                 if (!includeInactive)
                 {
@@ -4576,6 +4579,11 @@ private int _layer;
             internal bool _cicloEnableEntregado;
             internal bool _cicloStart;
             internal bool _cicloDestruido;
+
+            // Nodo en la lista de vivos de CicloVidaCodigo: quitarlo
+            // al destruir es O(1), no el O(n) de List.Remove que
+            // dejaba un teardown de miles de componentes en O(n²).
+            internal System.Collections.Generic.LinkedListNode<MonoBehaviour>? _nodoVivo;
 
             // Planificador propio de corrutinas para componentes de
             // código sin huésped (CicloVidaCodigo lo bombea por fases).

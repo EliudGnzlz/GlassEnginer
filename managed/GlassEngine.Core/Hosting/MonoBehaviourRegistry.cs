@@ -4,44 +4,77 @@ using System.Collections.Generic;
 namespace GlassEngine.Core.Hosting;
 
 /// <summary>
-/// Hosts vivos, en orden de alta, con índice por entidad. Las lecturas
-/// devuelven fotos (arrays): ResetAll recorre <see cref="All"/> mientras
-/// cada Unbind llama a <see cref="Remove"/>, y los OnEnable/OnDisable de
+/// Hosts vivos, en orden de alta, con índice por entidad y por tipo
+/// concreto del envuelto. Las lecturas devuelven fotos (arrays):
+/// ResetAll recorre <see cref="All"/> mientras cada Unbind llama a
+/// <see cref="Remove"/>, y los OnEnable/OnDisable de
 /// <see cref="NotifyActiveChanged"/> pueden crear o destruir hosts.
+///
+/// La lista principal es enlazada y cada host guarda su nodo:
+/// quitar uno a uno durante un teardown (Destroy por callback) es
+/// O(1) por host, no el O(n) de List.Remove que dejaba el Stop de
+/// una escena grande en O(n²). El índice por tipo evita que
+/// FindObjectOfType de un tipo ausente o tardío barra todos los
+/// hosts en cada OnDisable que lo busca.
 /// </summary>
 internal static class MonoBehaviourRegistry
 {
-    private static readonly List<MonoBehaviourHost> s_hosts = new();
+    private static readonly LinkedList<MonoBehaviourHost> s_hosts = new();
     private static readonly Dictionary<ulong, List<MonoBehaviourHost>> s_byEntity = new();
+    private static readonly Dictionary<Type, List<MonoBehaviourHost>> s_byType = new();
+    private static long s_secuencia;
 
     // Foto de s_hosts; se invalida en cada alta o baja.
     private static MonoBehaviourHost[]? s_snapshot;
 
     /// <summary>Foto de los hosts vivos; se puede recorrer aunque el registro cambie.</summary>
-    internal static IReadOnlyList<MonoBehaviourHost> All => s_snapshot ??= s_hosts.ToArray();
+    internal static IReadOnlyList<MonoBehaviourHost> All
+    {
+        get
+        {
+            if (s_snapshot is null)
+            {
+                var foto = new MonoBehaviourHost[s_hosts.Count];
+                s_hosts.CopyTo(foto, 0);
+                s_snapshot = foto;
+            }
+            return s_snapshot;
+        }
+    }
 
     internal static void Add(MonoBehaviourHost host)
     {
+        if (host.NodoRegistro is not null)
+            return;
+
         ulong entityId = host.EntityId;
         if (!s_byEntity.TryGetValue(entityId, out List<MonoBehaviourHost>? list))
         {
             list = new List<MonoBehaviourHost>();
             s_byEntity.Add(entityId, list);
         }
-        else if (list.Contains(host))
-        {
-            return;
-        }
-
         list.Add(host);
-        s_hosts.Add(host);
+
+        Type tipo = host.Wrapped.GetType();
+        if (!s_byType.TryGetValue(tipo, out List<MonoBehaviourHost>? porTipo))
+        {
+            porTipo = new List<MonoBehaviourHost>();
+            s_byType.Add(tipo, porTipo);
+        }
+        porTipo.Add(host);
+
+        host.SecuenciaRegistro = ++s_secuencia;
+        host.NodoRegistro = s_hosts.AddLast(host);
         s_snapshot = null;
     }
 
     internal static void Remove(MonoBehaviourHost host)
     {
-        if (!s_hosts.Remove(host))
+        LinkedListNode<MonoBehaviourHost>? nodo = host.NodoRegistro;
+        if (nodo is null || nodo.List is null)
             return;
+        s_hosts.Remove(nodo);
+        host.NodoRegistro = null;
         s_snapshot = null;
 
         ulong entityId = host.EntityId;
@@ -51,6 +84,51 @@ internal static class MonoBehaviourRegistry
             if (list.Count == 0)
                 s_byEntity.Remove(entityId);
         }
+
+        Type tipo = host.Wrapped.GetType();
+        if (s_byType.TryGetValue(tipo, out List<MonoBehaviourHost>? porTipo))
+        {
+            porTipo.Remove(host);
+            if (porTipo.Count == 0)
+                s_byType.Remove(tipo);
+        }
+    }
+
+    /// <summary>
+    /// Hosts cuyo envuelto es asignable a <paramref name="type"/>,
+    /// en orden de alta. Solo se recorren los tipos concretos
+    /// compatibles del índice (pocos), no todos los hosts: buscar
+    /// un tipo ausente es O(tipos), no O(hosts).
+    /// </summary>
+    internal static List<MonoBehaviourHost> CandidatosPorTipo(Type type)
+    {
+        List<MonoBehaviourHost>? unico = null;
+        List<MonoBehaviourHost>? varios = null;
+        foreach (KeyValuePair<Type, List<MonoBehaviourHost>> par in s_byType)
+        {
+            if (!type.IsAssignableFrom(par.Key))
+                continue;
+            if (unico is null && varios is null)
+            {
+                unico = par.Value;
+            }
+            else
+            {
+                varios ??= new List<MonoBehaviourHost>(unico!);
+                unico = null;
+                varios.AddRange(par.Value);
+            }
+        }
+        if (varios is not null)
+        {
+            // Varios tipos concretos: restaurar el orden de alta.
+            varios.Sort(static (a, b) =>
+                a.SecuenciaRegistro.CompareTo(b.SecuenciaRegistro));
+            return varios;
+        }
+        return unico is null
+            ? new List<MonoBehaviourHost>()
+            : new List<MonoBehaviourHost>(unico);
     }
 
     /// <summary>Foto de los hosts de la entidad, en orden de alta (vacía si no hay).</summary>
@@ -112,8 +190,11 @@ internal static class MonoBehaviourRegistry
 
     internal static void Clear()
     {
+        foreach (MonoBehaviourHost host in s_hosts)
+            host.NodoRegistro = null;
         s_hosts.Clear();
         s_byEntity.Clear();
+        s_byType.Clear();
         s_snapshot = null;
     }
 
@@ -122,17 +203,24 @@ internal static class MonoBehaviourRegistry
 
     /// <summary>
     /// Limpieza en bloque del teardown/purga: retira los
-    /// <paramref name="condenados"/> con un solo RemoveAll y
-    /// reconstruye el índice por entidad desde los que quedan
-    /// (supervivientes y altas durante los callbacks), sin
-    /// <see cref="Remove"/> por objeto.
+    /// <paramref name="condenados"/> por su nodo (O(1) cada uno) y
+    /// reconstruye los índices desde los que quedan
+    /// (supervivientes y altas durante los callbacks), sin barrer
+    /// la lista principal por objeto.
     /// </summary>
     internal static void LimpiarEnBloque(HashSet<MonoBehaviourHost> condenados)
     {
         if (condenados.Count == 0)
             return;
-        s_hosts.RemoveAll(condenados.Contains);
+        foreach (MonoBehaviourHost host in condenados)
+        {
+            LinkedListNode<MonoBehaviourHost>? nodo = host.NodoRegistro;
+            if (nodo is not null && nodo.List is not null)
+                s_hosts.Remove(nodo);
+            host.NodoRegistro = null;
+        }
         s_byEntity.Clear();
+        s_byType.Clear();
         foreach (MonoBehaviourHost host in s_hosts)
         {
             if (!s_byEntity.TryGetValue(host.EntityId, out List<MonoBehaviourHost>? list))
@@ -141,6 +229,14 @@ internal static class MonoBehaviourRegistry
                 s_byEntity.Add(host.EntityId, list);
             }
             list.Add(host);
+
+            Type tipo = host.Wrapped.GetType();
+            if (!s_byType.TryGetValue(tipo, out List<MonoBehaviourHost>? porTipo))
+            {
+                porTipo = new List<MonoBehaviourHost>();
+                s_byType.Add(tipo, porTipo);
+            }
+            porTipo.Add(host);
         }
         s_snapshot = null;
     }
