@@ -130,3 +130,52 @@ jobs:
             throw 'glass_crash.log no confirma el minidump escrito.'
           }
           Write-Host 'Sonda Windows OK: crash observable con log y minidump.'
+
+      # El filtro se instala antes de CoreCLR y CoreCLR instala los
+      # suyos al arrancar: esta sonda inicializa ScriptHost de verdad
+      # (fachada C# compilada) y crashea después, para medir si el
+      # filtro sobrevive encadenado o quedó pisado.
+      - name: Build de la fachada C# para la sonda post-CoreCLR
+        shell: pwsh
+        run: dotnet build managed/GlassEngine.Core/GlassEngine.Core.csproj -c Debug --nologo -v q
+
+      - name: Sonda de crash post-CoreCLR y asserts del volcado
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $datos = Join-Path $env:RUNNER_TEMP 'glass-crash-post-coreclr'
+          New-Item -ItemType Directory -Force -Path $datos | Out-Null
+          $env:GLASS_LAUNCHER_HOME = $datos
+          $env:GLASS_CRASH_TEST = 'segv-post-coreclr'
+          $proc = Start-Process -FilePath 'target/release/glass_app.exe' -Wait -PassThru -NoNewWindow
+          Write-Host "Codigo de salida de la sonda post-CoreCLR: $($proc.ExitCode)"
+          if ($proc.ExitCode -eq 0) {
+            throw 'La sonda segv-post-coreclr salio con codigo 0: no hubo crash.'
+          }
+          if ($proc.ExitCode -eq 3) {
+            throw 'Sonda post-CoreCLR invalida: ScriptHost no inicializo (ver glass.log).'
+          }
+          $sesion = Get-Content (Join-Path $datos 'glass.log') -Raw
+          Write-Host '--- glass.log ---'
+          Write-Host $sesion
+          if ($sesion -notmatch 'SONDA post-CoreCLR: ScriptHost inicializado') {
+            throw 'glass.log no confirma ScriptHost inicializado antes del crash.'
+          }
+          $log = Join-Path $datos 'glass_crash.log'
+          $dmp = Join-Path $datos 'glass_crash.dmp'
+          foreach ($f in @($log, $dmp)) {
+            if (-not (Test-Path $f)) { throw "Falta $f tras el crash post-CoreCLR: el filtro quedo pisado por CoreCLR." }
+            $tam = (Get-Item $f).Length
+            Write-Host "$f : $tam bytes"
+            if ($tam -le 0) { throw "$f existe pero esta vacio." }
+          }
+          $texto = Get-Content $log -Raw
+          Write-Host '--- glass_crash.log post-CoreCLR ---'
+          Write-Host $texto
+          if ($texto -notmatch 'CRASH NATIVO: ACCESS_VIOLATION') {
+            throw 'glass_crash.log post-CoreCLR no lleva la cabecera ACCESS_VIOLATION.'
+          }
+          if ($texto -notmatch 'Minidump escrito') {
+            throw 'glass_crash.log post-CoreCLR no confirma el minidump escrito.'
+          }
+          Write-Host 'Sonda post-CoreCLR OK: el filtro sobrevive a CoreCLR.'

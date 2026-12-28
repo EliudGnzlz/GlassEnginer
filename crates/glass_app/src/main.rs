@@ -22183,6 +22183,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         unsafe { nulo.write_volatile(1) };
     }
 
+    // Sonda post-CoreCLR: el filtro/manejador de crash se instala en
+    // logfile::iniciar(), ANTES de que CoreCLR arranque, y CoreCLR
+    // instala los suyos al inicializar (en Unix ya se sabe que pisa
+    // los de señales de apagado; por eso install_signal_handlers se
+    // reinstala tras ScriptHost). Esta sonda inicializa ScriptHost
+    // de verdad, deja marca en glass.log y solo entonces provoca el
+    // crash nativo: si glass_crash.log/.dmp no aparecen, el filtro
+    // quedó pisado por CoreCLR y hay que reinstalarlo tras el host,
+    // como las señales. Sin ScriptHost no hay sonda válida: salida 3.
+    #[cfg(debug_assertions)]
+    if std::env::var("GLASS_CRASH_TEST").as_deref() == Ok("segv-post-coreclr") {
+        let managed_dir = std::env::var_os("GLASS_MANAGED_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::current_dir()
+                    .unwrap_or_else(|_| std::path::PathBuf::from("."))
+                    .join("managed/GlassEngine.Core/bin/Debug/net8.0")
+            });
+        let mut host = ScriptHost::new();
+        if let Err(e) = host.initialize(&managed_dir) {
+            log::error!(
+                "SONDA post-CoreCLR inválida: ScriptHost no inicializó desde {}: {e}",
+                managed_dir.display()
+            );
+            std::process::exit(3);
+        }
+        log::info!("SONDA post-CoreCLR: ScriptHost inicializado, crash nativo ahora");
+        #[cfg(windows)]
+        {
+            let nulo = std::hint::black_box(0usize) as *mut u8;
+            unsafe { nulo.write_volatile(1) };
+        }
+        #[cfg(unix)]
+        unsafe {
+            libc::raise(libc::SIGSEGV);
+        }
+        std::process::exit(4);
+    }
+
     #[cfg(all(debug_assertions, unix))]
     if let Ok(sonda) = std::env::var("GLASS_CRASH_TEST") {
         let senal = match sonda.as_str() {
