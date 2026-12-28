@@ -82,11 +82,16 @@ jobs:
       - name: Cache de cargo
         uses: Swatinem/rust-cache@v2
 
-      # Debug a propósito: la sonda GLASS_CRASH_TEST solo existe con
-      # debug_assertions. El crash se dispara nada más arrancar,
+      # Release con debug_assertions: la sonda GLASS_CRASH_TEST solo
+      # existe con debug_assertions, pero el perfil debug de
+      # glass_app no enlaza hoy en Windows (LNK2038: manifold MT
+      # contra intel_tex_2 MD, preexistente; el release de la .135
+      # enlaza y publica). El crash se dispara nada más arrancar,
       # antes de ventana y Vulkan, así que el runner no necesita GPU.
-      - name: Build de glass_app (debug, con sonda)
-        run: cargo build -p glass_app --locked
+      - name: Build de glass_app (release + debug_assertions, con sonda)
+        env:
+          RUSTFLAGS: "-D warnings -C debug-assertions=on"
+        run: cargo build --release -p glass_app --locked
 
       - name: Sonda de crash (ACCESS_VIOLATION) y asserts del volcado
         shell: pwsh
@@ -98,7 +103,7 @@ jobs:
           $env:GLASS_CRASH_TEST = 'segv'
           # Binario GUI-subsystem: Start-Process -Wait es la vía que
           # espera y devuelve el código de salida real.
-          $proc = Start-Process -FilePath 'target/debug/glass_app.exe' -Wait -PassThru -NoNewWindow
+          $proc = Start-Process -FilePath 'target/release/glass_app.exe' -Wait -PassThru -NoNewWindow
           Write-Host "Codigo de salida de la sonda: $($proc.ExitCode)"
           if ($proc.ExitCode -eq 0) {
             throw 'La sonda GLASS_CRASH_TEST=segv salio con codigo 0: no hubo crash.'
