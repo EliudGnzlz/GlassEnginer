@@ -74,6 +74,53 @@ public static class SondaDomainReload
         return n;
     }
 
+    // Formas borde de peces .149: struct con struct anidado con
+    // referencias, readonly struct, readonly cíclico, compartido
+    // readonly<->mutable, LinkedList, array multidimensional y
+    // struct dentro de object (caja).
+    public struct InteriorSonda
+    {
+        public List<int> Valores;
+    }
+
+    public struct ExteriorSonda
+    {
+        public int Valor;
+        public InteriorSonda Interior;
+    }
+
+    public static ExteriorSonda Exterior = new()
+    {
+        Valor = 11,
+        Interior = new InteriorSonda { Valores = new List<int> { 1 } },
+    };
+    public static readonly ExteriorSonda SoloLecturaExterior = new()
+    {
+        Valor = 12,
+        Interior = new InteriorSonda { Valores = new List<int> { 2 } },
+    };
+    public static readonly NodoSonda SoloLecturaCiclico = CrearCiclicoReadonly();
+    public static readonly NodoSonda SoloLecturaCompartido =
+        new() { Valor = 14 };
+    public static NodoSonda CompartidoConReadonly = SoloLecturaCompartido;
+    public static LinkedList<NodoSonda> Enlazada =
+        new(new[] { new NodoSonda { Valor = 15 } });
+    public static readonly LinkedList<int> SoloLecturaEnlazada =
+        new(new[] { 16 });
+    public static NodoSonda[,] Matriz = { { new NodoSonda { Valor = 17 } } };
+    public static object CajaStruct = new ExteriorSonda
+    {
+        Valor = 18,
+        Interior = new InteriorSonda { Valores = new List<int> { 3 } },
+    };
+
+    private static NodoSonda CrearCiclicoReadonly()
+    {
+        var n = new NodoSonda { Valor = 13 };
+        n.Siguiente = n;
+        return n;
+    }
+
     /// <summary>Evento estático propio: las suscripciones del Play
     /// anterior no sobreviven al reset.</summary>
     public static event Action? AlAlgo;
@@ -108,6 +155,16 @@ public static class SondaDomainReload
         SoloLecturaNodo.Hijos.Add(99);
         CompartidoA.Valor = 99;
         Ciclico.Valor = 99;
+        Exterior.Valor = 99;
+        Exterior.Interior.Valores.Add(99);
+        SoloLecturaExterior.Interior.Valores.Add(99);
+        SoloLecturaCiclico.Valor = 99;
+        SoloLecturaCompartido.Valor = 99;
+        Enlazada.First!.Value.Valor = 99;
+        Enlazada.AddLast(new NodoSonda { Valor = 99 });
+        SoloLecturaEnlazada.AddLast(99);
+        Matriz[0, 0].Valor = 99;
+        ((ExteriorSonda)CajaStruct).Interior.Valores.Add(99);
         AlAlgo += HandlerPropio;
         UnityEngine.SceneManagement.SceneManager.sceneLoaded += HandlerEscena;
     }

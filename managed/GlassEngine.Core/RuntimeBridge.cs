@@ -8313,7 +8313,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         try
         {
             Assembly fachada = typeof(RuntimeBridge).Assembly;
-            Type sonda = typeof(GlassEngine.Core.Scripts.SondaDomainReload);
+            Type sondaTipo = typeof(GlassEngine.Core.Scripts.SondaDomainReload);
             int HandlersEscena()
             {
                 FieldInfo? campo = typeof(UnityEngine.SceneManagement.SceneManager)
@@ -8328,7 +8328,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             GlassEngine.Core.Hosting.ResetEstaticosUsuario
                 .LimpiarSuscriptoresFachada(fachada, fachada, Log);
             GlassEngine.Core.Hosting.ResetEstaticosUsuario
-                .ReiniciarTipos(new[] { sonda }, Log);
+                .ReiniciarTipos(new[] { sondaTipo }, Log);
             int baseEscena = HandlersEscena();
 
             // Play 1: mutación + suscripciones tipo Awake.
@@ -8341,6 +8341,15 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             int listaAntes =
                 GlassEngine.Core.Scripts.SondaDomainReload.Lista?.Count ?? -1;
             int handlersPlay1 = HandlersEscena() - baseEscena;
+            // Control positivo .149: la mutación anidada ocurrió
+            // de verdad antes del reset (sin esto, un después
+            // correcto podría ser un Play que nunca mutó).
+            int nodoValorAntes =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodo.Valor;
+            int nodoHijosAntes =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodo.Hijos.Count;
+            int exteriorValoresAntes = GlassEngine.Core.Scripts
+                .SondaDomainReload.Exterior.Interior.Valores.Count;
 
             // Stop -> Play: el reset de producción (la sonda vive en
             // la fachada, así que la limpieza de suscriptores la
@@ -8349,7 +8358,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             int limpiados = GlassEngine.Core.Hosting.ResetEstaticosUsuario
                 .LimpiarSuscriptoresFachada(fachada, fachada, Log);
             var r = GlassEngine.Core.Hosting.ResetEstaticosUsuario
-                .ReiniciarTipos(new[] { sonda }, Log);
+                .ReiniciarTipos(new[] { sondaTipo }, Log);
             int contadorDespues = GlassEngine.Core.Scripts.SondaDomainReload.Contador;
             int inicializadorDespues =
                 GlassEngine.Core.Scripts.SondaDomainReload.ConInicializador;
@@ -8392,12 +8401,64 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             int ciclicoAutorreferencia = ReferenceEquals(
                 GlassEngine.Core.Scripts.SondaDomainReload.Ciclico,
                 GlassEngine.Core.Scripts.SondaDomainReload.Ciclico.Siguiente) ? 1 : 0;
+            int nodoHijoPrimeroDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodo.Hijos[0];
+            int readonlyNodoHijoPrimeroDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaNodo.Hijos[0];
+            var sonda = GlassEngine.Core.Scripts.SondaDomainReload.Exterior;
+            int exteriorValorDespues = sonda.Valor;
+            int exteriorValoresDespues = sonda.Interior.Valores.Count;
+            int exteriorValorPrimeroDespues = sonda.Interior.Valores[0];
+            int readonlyExteriorValoresDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaExterior.Interior.Valores.Count;
+            int readonlyCiclicoValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaCiclico.Valor;
+            int readonlyCiclicoAutorreferencia = ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload.SoloLecturaCiclico,
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .SoloLecturaCiclico.Siguiente) ? 1 : 0;
+            int compartidoReadonlyMismaInstancia = ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .SoloLecturaCompartido,
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .CompartidoConReadonly) ? 1 : 0;
+            int compartidoReadonlyValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaCompartido.Valor;
+            int enlazadaCountDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.Enlazada.Count;
+            int enlazadaValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.Enlazada.First!.Value.Valor;
+            int readonlyEnlazadaCountDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaEnlazada.Count;
+            int readonlyEnlazadaPrimeroDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaEnlazada.First!.Value;
+            int matrizValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.Matriz[0, 0].Valor;
+            var caja = (GlassEngine.Core.Scripts.SondaDomainReload
+                .ExteriorSonda)GlassEngine.Core.Scripts
+                .SondaDomainReload.CajaStruct;
+            int cajaValoresDespues = caja.Interior.Valores.Count;
+            int cajaValorPrimeroDespues = caja.Interior.Valores[0];
 
             // Play 2: mismo Awake; el handler debe existir una vez.
             GlassEngine.Core.Scripts.SondaDomainReload.SimularPlay();
             int llamadasPlay2 =
                 GlassEngine.Core.Scripts.SondaDomainReload.DispararPropio();
             int handlersPlay2 = HandlersEscena() - baseEscena;
+
+            // Segundo reset tras Play 2: si el grafo restaurado
+            // compartiera interior con el snapshot, Play 2 lo
+            // habría contaminado y este reset no volvería al
+            // inicial.
+            var r2 = GlassEngine.Core.Hosting.ResetEstaticosUsuario
+                .ReiniciarTipos(new[] { sondaTipo }, Log);
+            int nodoValorTrasPlay2 =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodo.Valor;
+            int exteriorValoresTrasPlay2 = GlassEngine.Core.Scripts
+                .SondaDomainReload.Exterior.Interior.Valores.Count;
+            int readonlyCiclicoTrasPlay2 = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaCiclico.Valor;
+            int fallosSegundoReset = r2.Fallos;
 
             string json = System.Text.Json.JsonSerializer.Serialize(
                 new System.Collections.Generic.Dictionary<string, object?>
@@ -8430,6 +8491,30 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["compartidos_misma_instancia_despues"] = compartidosMismaInstancia,
                     ["ciclico_valor_despues"] = ciclicoValorDespues,
                     ["ciclico_autorreferencia_despues"] = ciclicoAutorreferencia,
+                    ["nodo_valor_antes"] = nodoValorAntes,
+                    ["nodo_hijos_antes"] = nodoHijosAntes,
+                    ["exterior_valores_antes"] = exteriorValoresAntes,
+                    ["nodo_hijo_primero_despues"] = nodoHijoPrimeroDespues,
+                    ["readonly_nodo_hijo_primero_despues"] = readonlyNodoHijoPrimeroDespues,
+                    ["exterior_valor_despues"] = exteriorValorDespues,
+                    ["exterior_valores_despues"] = exteriorValoresDespues,
+                    ["exterior_valor_primero_despues"] = exteriorValorPrimeroDespues,
+                    ["readonly_exterior_valores_despues"] = readonlyExteriorValoresDespues,
+                    ["readonly_ciclico_valor_despues"] = readonlyCiclicoValorDespues,
+                    ["readonly_ciclico_autorreferencia_despues"] = readonlyCiclicoAutorreferencia,
+                    ["compartido_readonly_misma_instancia_despues"] = compartidoReadonlyMismaInstancia,
+                    ["compartido_readonly_valor_despues"] = compartidoReadonlyValorDespues,
+                    ["enlazada_count_despues"] = enlazadaCountDespues,
+                    ["enlazada_valor_despues"] = enlazadaValorDespues,
+                    ["readonly_enlazada_count_despues"] = readonlyEnlazadaCountDespues,
+                    ["readonly_enlazada_primero_despues"] = readonlyEnlazadaPrimeroDespues,
+                    ["matriz_valor_despues"] = matrizValorDespues,
+                    ["caja_valores_despues"] = cajaValoresDespues,
+                    ["caja_valor_primero_despues"] = cajaValorPrimeroDespues,
+                    ["nodo_valor_tras_play2_reset"] = nodoValorTrasPlay2,
+                    ["exterior_valores_tras_play2_reset"] = exteriorValoresTrasPlay2,
+                    ["readonly_ciclico_tras_play2_reset"] = readonlyCiclicoTrasPlay2,
+                    ["fallos_segundo_reset"] = fallosSegundoReset,
                     ["campos"] = r.Campos,
                     ["snapshots"] = r.Snapshots,
                     ["fallos"] = r.Fallos,

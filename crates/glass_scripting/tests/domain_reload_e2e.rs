@@ -158,6 +158,42 @@ fn e2e_domain_reload_contador_a_cero_y_handler_no_duplica() {
         );
     }
 
+    // Control positivo + formas borde de peces .149 (structs
+    // anidados, readonly struct/cíclico/compartido, LinkedList,
+    // matriz, caja object) y segundo reset tras Play 2.
+    for (clave, esperado) in [
+        ("nodo_valor_antes", 99),
+        ("nodo_hijos_antes", 2),
+        ("exterior_valores_antes", 2),
+        ("nodo_hijo_primero_despues", 1),
+        ("readonly_nodo_hijo_primero_despues", 2),
+        ("exterior_valor_despues", 11),
+        ("exterior_valores_despues", 1),
+        ("exterior_valor_primero_despues", 1),
+        ("readonly_exterior_valores_despues", 1),
+        ("readonly_ciclico_valor_despues", 13),
+        ("readonly_ciclico_autorreferencia_despues", 1),
+        ("compartido_readonly_misma_instancia_despues", 1),
+        ("compartido_readonly_valor_despues", 14),
+        ("enlazada_count_despues", 1),
+        ("enlazada_valor_despues", 15),
+        ("readonly_enlazada_count_despues", 1),
+        ("readonly_enlazada_primero_despues", 16),
+        ("matriz_valor_despues", 17),
+        ("caja_valores_despues", 1),
+        ("caja_valor_primero_despues", 3),
+        ("nodo_valor_tras_play2_reset", 3),
+        ("exterior_valores_tras_play2_reset", 1),
+        ("readonly_ciclico_tras_play2_reset", 13),
+        ("fallos_segundo_reset", 0),
+    ] {
+        assert_eq!(
+            conteo(&v, clave),
+            esperado,
+            "clon profundo borde {clave}: {v}"
+        );
+    }
+
     // Play 2: el mismo Awake no duplica el handler.
     assert_eq!(
         conteo(&v, "handlers_escena_play2"),
