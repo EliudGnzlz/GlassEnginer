@@ -336,16 +336,16 @@ jobs:
           fi
           # Contexto .143: latido exacto de la sonda y colas
           # stdout/stderr exactas capturadas por el padre.
-          grep -Eq 'Ultimo estado conocido del hijo \(latido\): pid=[0-9]+ escena=SondaContexto143 play=si frames=143 hora_unix=[0-9]+' "$log" || {
+          grep -Eq 'Ultimo estado conocido del hijo \(latido\): pid=[0-9]+ escena=SondaContexto143 play=si frames=143 hora_unix=[0-9]+$' "$log" || {
             echo "El informe del vigilante no lleva el latido exacto de la sonda."
             exit 1
           }
-          grep -q 'SONDA contexto143 stdout exacto' "$log" || {
-            echo "La cola de stdout del informe no lleva el marcador exacto."
+          awk '/^Cola de stdout/,/^\[fin cola stdout\]/' "$log" | grep -q 'SONDA contexto143 stdout exacto' || {
+            echo "La seccion stdout del informe no lleva el marcador exacto."
             exit 1
           }
-          grep -q 'SONDA contexto143 stderr exacto' "$log" || {
-            echo "La cola de stderr del informe no lleva el marcador exacto."
+          awk '/^Cola de stderr/,/^\[fin cola stderr\]/' "$log" | grep -q 'SONDA contexto143 stderr exacto' || {
+            echo "La seccion stderr del informe no lleva el marcador exacto."
             exit 1
           }
           grep -q '\[fin cola stdout\]' "$log" && grep -q '\[fin cola stderr\]' "$log" || {
@@ -364,7 +364,12 @@ jobs:
           mkdir -p "$datos"
           GLASS_LAUNCHER_HOME="$datos" \
           GLASS_CRASH_TEST='limpio' \
-            ./target/debug/glass_app
+            ./target/debug/glass_app > "$datos/stdout.txt"
+          grep -qx 'SONDA contexto143 stdout exacto' "$datos/stdout.txt" || {
+            echo "El stdout de la muerte limpia no llego integro a traves del vigilante."
+            cat "$datos/stdout.txt"
+            exit 1
+          }
           grep -q 'SONDA limpio' "$datos/glass.log" || {
             echo "glass.log no confirma que la sonda limpio corrio."
             exit 1
@@ -624,14 +629,14 @@ jobs:
           }
           # Contexto .143: latido exacto de la sonda y colas
           # stdout/stderr exactas capturadas por el padre.
-          if ($texto -notmatch 'Ultimo estado conocido del hijo \(latido\): pid=[0-9]+ escena=SondaContexto143 play=si frames=143 hora_unix=[0-9]+') {
+          if ($texto -notmatch 'Ultimo estado conocido del hijo \(latido\): pid=[0-9]+ escena=SondaContexto143 play=si frames=143 hora_unix=[0-9]+(?m:$)') {
             throw 'El informe del vigilante no lleva el latido exacto de la sonda.'
           }
-          if ($texto -notmatch 'SONDA contexto143 stdout exacto') {
-            throw 'La cola de stdout del informe no lleva el marcador exacto.'
+          if ($texto -notmatch '(?s)Cola de stdout del hijo.*?SONDA contexto143 stdout exacto.*?\[fin cola stdout\]') {
+            throw 'La seccion stdout del informe no lleva el marcador exacto.'
           }
-          if ($texto -notmatch 'SONDA contexto143 stderr exacto') {
-            throw 'La cola de stderr del informe no lleva el marcador exacto.'
+          if ($texto -notmatch '(?s)Cola de stderr del hijo.*?SONDA contexto143 stderr exacto.*?\[fin cola stderr\]') {
+            throw 'La seccion stderr del informe no lleva el marcador exacto.'
           }
           if ($texto -notmatch '\[fin cola stdout\]' -or $texto -notmatch '\[fin cola stderr\]') {
             throw 'Faltan los cierres de cola en el informe del vigilante.'
@@ -647,10 +652,14 @@ jobs:
           New-Item -ItemType Directory -Force -Path $datos | Out-Null
           $env:GLASS_LAUNCHER_HOME = $datos
           $env:GLASS_CRASH_TEST = 'limpio'
-          $proc = Start-Process -FilePath 'target/release/glass_app.exe' -Wait -PassThru -NoNewWindow
+          $salidaLimpio = Join-Path $datos 'stdout.txt'
+          $proc = Start-Process -FilePath 'target/release/glass_app.exe' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $salidaLimpio
           Write-Host "Codigo de salida de la sonda limpio: $($proc.ExitCode)"
           if ($proc.ExitCode -ne 0) {
             throw "La sonda limpio no salio con 0 (llego $($proc.ExitCode))."
+          }
+          if ((Get-Content $salidaLimpio -Raw) -notmatch '(?m)^SONDA contexto143 stdout exacto\r?$') {
+            throw 'El stdout de la muerte limpia no llego integro a traves del vigilante.'
           }
           if (Test-Path (Join-Path $datos 'glass_crash.log')) {
             throw 'El vigilante escribio tras una muerte limpia.'

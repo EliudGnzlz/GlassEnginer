@@ -22300,7 +22300,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         log::info!("SONDA fastfail: __fastfail ahora (int 0x29)");
         // Contexto exacto .143: el informe del vigilante debe
         // llevar este latido y estas colas tal cual.
-        vigilante::registrar_estado_exacto("SondaContexto143", true, 143);
+        for _ in 0..143 {
+            std::hint::black_box(vigilante::latido_frame());
+        }
+        vigilante::registrar_estado("SondaContexto143", true);
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "SONDA contexto143 stdout exacto");
         let _ = std::io::stdout().flush();
@@ -22354,7 +22357,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         log::info!("SONDA limpio: salida limpia ahora");
         // Con latido y salida exactos también: la muerte limpia no
         // debe escribir informe aunque haya contexto (.143).
-        vigilante::registrar_estado_exacto("SondaContexto143", true, 143);
+        for _ in 0..143 {
+            std::hint::black_box(vigilante::latido_frame());
+        }
+        vigilante::registrar_estado("SondaContexto143", true);
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "SONDA contexto143 stdout exacto");
         let _ = std::io::stdout().flush();
@@ -22371,7 +22377,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         log::info!("SONDA kill9: SIGKILL a uno mismo ahora");
         // Contexto exacto .143: el informe del vigilante debe
         // llevar este latido y estas colas tal cual.
-        vigilante::registrar_estado_exacto("SondaContexto143", true, 143);
+        for _ in 0..143 {
+            std::hint::black_box(vigilante::latido_frame());
+        }
+        vigilante::registrar_estado("SondaContexto143", true);
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "SONDA contexto143 stdout exacto");
         let _ = std::io::stdout().flush();

@@ -175,12 +175,24 @@ impl Cola {
         }
     }
 
-    /// Últimos `COLA_INFORME` bytes como texto (pérdida declarada
-    /// si el hijo escribió binario: `from_utf8_lossy`).
-    fn texto_informe(&self) -> String {
+    /// Últimos `COLA_INFORME` bytes crudos como texto, acotado
+    /// también tras la conversión: `from_utf8_lossy` expande cada
+    /// byte inválido a 3 bytes, así que sin recortar después un
+    /// flujo binario triplicaría el informe (peces .143). Devuelve
+    /// (texto, bytes crudos que representa).
+    fn texto_informe(&self) -> (String, usize) {
         let inicio = self.bytes.len().saturating_sub(COLA_INFORME);
         let cola: Vec<u8> = self.bytes.iter().skip(inicio).copied().collect();
-        String::from_utf8_lossy(&cola).into_owned()
+        let crudos = cola.len();
+        let mut texto = String::from_utf8_lossy(&cola).into_owned();
+        if texto.len() > COLA_INFORME {
+            let mut corte = COLA_INFORME;
+            while !texto.is_char_boundary(corte) {
+                corte -= 1;
+            }
+            texto.truncate(corte);
+        }
+        (texto, crudos)
     }
 }
 
@@ -207,11 +219,10 @@ fn componer_informe(
         None => texto.push_str("Ultimo estado conocido del hijo (latido): sin latido registrado\n"),
     }
     for (nombre, cola) in [("stdout", stdout), ("stderr", stderr)] {
-        let cuerpo = cola.texto_informe();
+        let (cuerpo, crudos) = cola.texto_informe();
         texto.push_str(&format!(
             "Cola de {nombre} del hijo (ultimos {} de {} bytes):\n",
-            cuerpo.len(),
-            cola.total
+            crudos, cola.total
         ));
         texto.push_str(&cuerpo);
         if !cuerpo.ends_with('\n') {
@@ -237,20 +248,37 @@ fn escribir_informe(ruta: &Path, informe: &str) {
     let _ = std::io::stderr().write_all(informe.as_bytes());
 }
 
-/// Lee el latido del hijo y lo valida: primera línea, acotada, y
-/// empezando por el pid exacto de ESTE hijo (un archivo de otra
-/// sesión o un nombre de escena con `pid=` dentro no vale).
+/// Lee el latido del hijo y lo valida entero: línea completa con
+/// salto final y exactamente los cinco campos en orden, pid exacto
+/// de ESTE hijo, play si/no y números. Una línea truncada, de otra
+/// sesión o con campos inyectados por el nombre de escena no vale
+/// (peces .143).
 fn leer_estado(ruta: &Path, pid_hijo: u32) -> Option<String> {
     let mut f = std::fs::File::open(ruta).ok()?;
     let mut buf = [0u8; 1024];
     let n = f.read(&mut buf).ok()?;
     let texto = String::from_utf8_lossy(&buf[..n]).into_owned();
-    let linea = texto.lines().next()?.trim().to_string();
-    if linea.starts_with(&format!("pid={pid_hijo} ")) && linea.len() <= 512 {
-        Some(linea)
-    } else {
-        None
+    let (linea, resto) = texto.split_once('\n')?;
+    if !resto.is_empty() || linea.len() > 512 {
+        return None;
     }
+    let campos: Vec<&str> = linea.split(' ').collect();
+    if campos.len() != 5 {
+        return None;
+    }
+    let numero = |campo: &str, clave: &str| -> Option<u64> {
+        campo.strip_prefix(clave)?.parse().ok()
+    };
+    if numero(campos[0], "pid=")? != pid_hijo as u64
+        || !campos[1].starts_with("escena=")
+        || campos[1].len() <= "escena=".len()
+        || !matches!(campos[2], "play=si" | "play=no")
+        || numero(campos[3], "frames=")?.to_string() != campos[3]["frames=".len()..]
+        || numero(campos[4], "hora_unix=")?.to_string() != campos[4]["hora_unix=".len()..]
+    {
+        return None;
+    }
+    Some(linea.to_string())
 }
 
 // --- Latido del hijo (lo escribe el motor, lo lee el padre) ---
@@ -266,11 +294,16 @@ fn inicio() -> Instant {
 /// Cuenta un frame y dice si toca escribir latido (1 por segundo;
 /// el primer frame siempre). El llamador solo calcula escena/Play
 /// cuando devuelve `true`, así el coste por frame es dos atómicos.
+/// ¿Toca latido? El primero siempre; después, 1 por segundo.
+fn toca_latido(ultimo_ms: u64, ahora_ms: u64) -> bool {
+    ultimo_ms == u64::MAX || ahora_ms.saturating_sub(ultimo_ms) >= 1000
+}
+
 pub fn latido_frame() -> bool {
     FRAMES.fetch_add(1, Ordering::Relaxed);
     let ahora_ms = inicio().elapsed().as_millis() as u64;
     let ultimo = ULTIMO_LATIDO_MS.load(Ordering::Relaxed);
-    if ultimo != u64::MAX && ahora_ms.saturating_sub(ultimo) < 1000 {
+    if !toca_latido(ultimo, ahora_ms) {
         return false;
     }
     ULTIMO_LATIDO_MS
@@ -283,36 +316,45 @@ pub fn registrar_estado(escena: &str, play: bool) {
     escribir_latido(escena, play, FRAMES.load(Ordering::Relaxed));
 }
 
-/// Latido con valores exactos, solo para las sondas CI: el assert
-/// exige escena/Play/frames exactos en el informe del padre.
-#[cfg(debug_assertions)]
-pub fn registrar_estado_exacto(escena: &str, play: bool, frames: u64) {
-    escribir_latido(escena, play, frames);
+/// Línea de latido pura: una sola línea acotada y la escena sin
+/// espacios, `=` ni controles, para que un nombre de escena no
+/// pueda inyectar campos falsos en el formato clave=valor
+/// (peces .143).
+fn linea_latido(pid: u32, escena: &str, play: bool, frames: u64, hora: u64) -> String {
+    let escena_limpia: String = escena
+        .chars()
+        .map(|c| {
+            if c.is_control() || c.is_whitespace() || c == '=' {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(96)
+        .collect();
+    format!(
+        "pid={} escena={} play={} frames={} hora_unix={}\n",
+        pid,
+        if escena_limpia.is_empty() {
+            "sin-escena"
+        } else {
+            &escena_limpia
+        },
+        if play { "si" } else { "no" },
+        frames,
+        hora
+    )
 }
 
 fn escribir_latido(escena: &str, play: bool, frames: u64) {
     let Some(ruta) = std::env::var_os(ENV_ESTADO).map(PathBuf::from) else {
         return;
     };
-    // Una sola línea acotada: un nombre de escena con saltos o
-    // larguísimo no debe romper el formato ni inflar el archivo.
-    let escena_limpia: String = escena
-        .chars()
-        .map(|c| if c.is_control() { '_' } else { c })
-        .take(96)
-        .collect();
     let hora = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let linea = format!(
-        "pid={} escena={} play={} frames={} hora_unix={}\n",
-        std::process::id(),
-        if escena_limpia.is_empty() { "sin-escena" } else { &escena_limpia },
-        if play { "si" } else { "no" },
-        frames,
-        hora
-    );
+    let linea = linea_latido(std::process::id(), escena, play, frames, hora);
     // Temporal + rename: el padre nunca lee un latido a medias si
     // el hijo muere justo escribiendo.
     let temporal = PathBuf::from(format!("{}.tmp{}", ruta.display(), std::process::id()));
@@ -414,7 +456,11 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
     // hilos quedan esperando pero el padre no: sale por
     // process::exit sin unirlos (un join colgaría la propagación
     // del crash, peces de diseño .143).
-    let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
+    // Canal acotado (peces .143): si el consumidor del padre se
+    // frena, la contrapresión llega por la tubería al hijo como
+    // sin vigilante, en vez de acumular Vec sin límite en memoria.
+    // 64 trozos de 8 KiB = 512 KiB máximo en tránsito.
+    let (tx, rx) = mpsc::sync_channel::<(bool, Vec<u8>)>(64);
     for (es_stdout, tuberia) in [
         (true, hijo.stdout.take().map(|t| Box::new(t) as Box<dyn Read + Send>)),
         (false, hijo.stderr.take().map(|t| Box::new(t) as Box<dyn Read + Send>)),
@@ -433,6 +479,10 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
                         }
                     }
                 }
+                // Fin de tubería de este flujo: trozo vacío como
+                // marcador, para que el drenaje final distinga
+                // «ya no viene más» de «aún no llegó» (peces .143).
+                let _ = tx.send((es_stdout, Vec::new()));
             });
         }
     }
@@ -510,7 +560,9 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
     let estado = loop {
         match rx.recv_timeout(Duration::from_millis(10)) {
             Ok((es_stdout, trozo)) => {
-                reenviar(es_stdout, &trozo, &mut cola_stdout, &mut cola_stderr)
+                if !trozo.is_empty() {
+                    reenviar(es_stdout, &trozo, &mut cola_stdout, &mut cola_stderr);
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -528,16 +580,36 @@ pub fn vigilar(ruta_crash: &Path) -> bool {
             }
         }
     };
-    // Drenaje con gracia acotada: los últimos bytes pueden seguir
-    // en la tubería al morir el hijo; 200 ms bastan para leerlos y
-    // un nieto que retenga la tubería no cuelga al padre.
-    let limite = Instant::now() + Duration::from_millis(200);
-    while Instant::now() < limite {
-        match rx.recv_timeout(Duration::from_millis(20)) {
+    // Drenaje final hasta el fin de tubería de AMBOS flujos: los
+    // últimos bytes (una respuesta MCP, los marcadores de sonda)
+    // pueden seguir en tránsito al morir el hijo y un timeout
+    // corto los perdería (peces .143). Solo se corta si un nieto
+    // retiene la tubería: 500 ms sin ningún trozo o 5 s absolutos.
+    // El backlog está acotado por el canal sync, así que drenar
+    // entero no puede tardar sin límite por volumen ya generado.
+    let limite = Instant::now() + Duration::from_secs(5);
+    let mut ultimo_trozo = Instant::now();
+    let (mut eof_stdout, mut eof_stderr) = (false, false);
+    while !(eof_stdout && eof_stderr) && Instant::now() < limite {
+        match rx.recv_timeout(Duration::from_millis(100)) {
             Ok((es_stdout, trozo)) => {
-                reenviar(es_stdout, &trozo, &mut cola_stdout, &mut cola_stderr)
+                ultimo_trozo = Instant::now();
+                if trozo.is_empty() {
+                    if es_stdout {
+                        eof_stdout = true;
+                    } else {
+                        eof_stderr = true;
+                    }
+                } else {
+                    reenviar(es_stdout, &trozo, &mut cola_stdout, &mut cola_stderr);
+                }
             }
-            Err(_) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if ultimo_trozo.elapsed() > Duration::from_millis(500) {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
     #[cfg(windows)]
@@ -801,8 +873,16 @@ mod tests {
         cola.empujar(b"FINAL");
         assert_eq!(cola.total, (COLA_MAX + 5) as u64);
         assert_eq!(cola.bytes.len(), COLA_MAX);
-        assert!(cola.texto_informe().ends_with("FINAL"));
-        assert_eq!(cola.texto_informe().len(), COLA_INFORME);
+        assert!(cola.texto_informe().0.ends_with("FINAL"));
+        assert_eq!(cola.texto_informe().0.len(), COLA_INFORME);
+        assert_eq!(cola.texto_informe().1, COLA_INFORME);
+        // Binario inválido: lossy expandiría x3 sin el recorte
+        // posterior; el texto sigue acotado a COLA_INFORME bytes.
+        let mut binaria = Cola::default();
+        binaria.empujar(&vec![0xff; 100_000]);
+        assert!(binaria.texto_informe().0.len() <= COLA_INFORME);
+        let informe = componer_informe("senal=9", 1, 1, None, &binaria, &binaria);
+        assert!(informe.len() < 9000, "informe binario de {} bytes", informe.len());
     }
 
     #[test]
@@ -843,7 +923,30 @@ mod tests {
         assert!(leer_estado(&ruta, 7777).is_none());
         std::fs::write(&ruta, "escena=pid=777 play=si\n").unwrap();
         assert!(leer_estado(&ruta, 777).is_none());
+        // Truncada sin salto final, campos inyectados o de más: no.
+        std::fs::write(&ruta, "pid=777 escena=X play=no frames=1").unwrap();
+        assert!(leer_estado(&ruta, 777).is_none());
+        std::fs::write(
+            &ruta,
+            "pid=777 escena=X play=si frames=143 hora_unix=1 play=no frames=2 hora_unix=3\n",
+        )
+        .unwrap();
+        assert!(leer_estado(&ruta, 777).is_none());
+        std::fs::write(&ruta, "pid=777 escena=X play=quizas frames=1 hora_unix=1\n").unwrap();
+        assert!(leer_estado(&ruta, 777).is_none());
         let _ = std::fs::remove_file(&ruta);
+    }
+
+    #[test]
+    fn latido_sanea_escena_y_cadencia_uno_por_segundo() {
+        let linea = linea_latido(9, "Mi Escena play=si frames=999", true, 3, 7);
+        assert_eq!(
+            linea,
+            "pid=9 escena=Mi_Escena_play_si_frames_999 play=si frames=3 hora_unix=7\n"
+        );
+        assert!(toca_latido(u64::MAX, 0));
+        assert!(!toca_latido(1000, 1500));
+        assert!(toca_latido(1000, 2000));
     }
 
     #[test]
