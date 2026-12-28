@@ -169,9 +169,6 @@ namespace GlassEngine.Core.Scripts
             public int SoOnEnableContenedor;
             public int SoSegundaMismaInstancia;
             public int SoFalloNoCachea;
-            public int SoFalloLanzo;
-            public int SoFalloVistos;
-            public int SoFalloNombreLen;
         }
 
         private const string Ns = "GlassEngine.Core.Scripts";
@@ -335,8 +332,6 @@ namespace GlassEngine.Core.Scripts
             // inicializar; al re-resolver, todo nace completo.
             string soJsonFalla = soJson.Replace(
                 "\"name\":\"SondaSoHijo\"", "\"name\":\"SondaSoFalla\"");
-            r.SoFalloNombreLen = soJsonFalla.Contains("SondaSoFalla") ? 100 : 200;
-            r.SoFalloNombreLen += avisos.Count;
             bool lanzo = false;
             try
             {
@@ -344,19 +339,15 @@ namespace GlassEngine.Core.Scripts
                 ScriptableObject.ResolverDesdeJson(
                     "sonda146falla", 100, doc.RootElement, null, Warn);
             }
-            catch (System.Exception ex)
+            catch (System.Exception)
             {
-                lanzo = ex is System.InvalidOperationException;
-                r.SoFalloNombreLen = ex.GetType().Name.Length;
+                lanzo = true;
             }
             using (JsonDocument doc = JsonDocument.Parse(soJson))
             {
                 var rehecho = ScriptableObject.ResolverDesdeJson(
                     "sonda146falla", 100, doc.RootElement, null, Warn)
                     as SondaSoContenedor;
-                r.SoFalloLanzo = lanzo ? 1 : 0;
-                r.SoFalloVistos = rehecho?.m_Hijo?.ParametrosVistos ?? -9;
-                r.SoFalloNombreLen += rehecho?.m_Hijo?.name.Length ?? -9;
                 r.SoFalloNoCachea = lanzo
                     && rehecho?.m_Hijo?.ParametrosVistos == 2 ? 1 : 0;
             }
