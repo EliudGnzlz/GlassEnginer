@@ -15,8 +15,14 @@ fn test_procedural_wav_generation() {
     assert_eq!(&tone[8..12], b"WAVE");
 }
 
+/// El sistema global es único: los tests que lo registran se
+/// serializan o se pisan el registro entre sí (carrera medida en
+/// CI .150: el ajuste en caliente caía en el sistema del otro).
+static GLOBAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn test_audio_system_lifecycle_and_playback() {
+    let _guardia = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     let _ = env_logger::builder().is_test(true).try_init();
 
     let audio = Arc::new(AudioSystem::new());
@@ -66,6 +72,7 @@ fn test_audio_system_lifecycle_and_playback() {
 /// caliente los cambia y el espejo del manager lo mide.
 #[test]
 fn filtros_por_ffi_nacen_y_se_ajustan_en_caliente() {
+    let _guardia = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     use glass_audio::ffi::FiltrosFuenteFfi;
     use glass_audio::{
         glass_audio_play_3d_on_bus_filtros, glass_audio_set_source_filters, BusId,
