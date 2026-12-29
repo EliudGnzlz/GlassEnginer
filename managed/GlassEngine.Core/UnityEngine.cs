@@ -3972,11 +3972,18 @@ private int _layer;
         /// </summary>
         internal static GameObject MaterializarDeEscena(ulong entityId)
         {
+            // Solo al nacer el wrapper: re-sincronizar uno vivo
+            // pisaria el estado runtime con el autorado sin pasar
+            // por SetActive/OnEnable/OnDisable (peces .153).
+            bool nuevo = !_entityMap.ContainsKey(entityId);
             var go = GetOrCreateConNombreReal(entityId);
             string? tagReal = RuntimeBridge.GetEntityTag(entityId);
             if (tagReal is not null) go.tag = tagReal;
-            bool? activoReal = RuntimeBridge.GetEntityActive(entityId);
-            if (activoReal.HasValue) go.SincronizarActivoDesdeEscena(activoReal.Value);
+            if (nuevo)
+            {
+                bool? activoReal = RuntimeBridge.GetEntityActive(entityId);
+                if (activoReal.HasValue) go.SincronizarActivoDesdeEscena(activoReal.Value);
+            }
             go.SincronizarLayerDesdeEscena();
             return go;
         }

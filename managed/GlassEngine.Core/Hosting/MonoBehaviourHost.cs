@@ -425,7 +425,13 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
         // del lote se rechazaba con -3 y la referencia tardía
         // quedaba null en Awake/Start.
         if (s_profundidadAplicacion > 0)
+        {
+            // Garantizar el Awake diferido: si el host no esta en
+            // la cola de pendientes, entra ahora (peces .153).
+            if (State == HostState.Bound && !s_pending.Contains(this))
+                s_pending.Add(this);
             return;
+        }
         if (State == HostState.Bound
             && Wrapped.gameObject.activeInHierarchy
             && (UnityEngine.Application.isPlaying || CicloVidaCodigo.EjecutaEnEdicion(Wrapped)))
