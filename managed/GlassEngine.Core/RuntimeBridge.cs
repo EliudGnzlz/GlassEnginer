@@ -52,6 +52,10 @@ public static class RuntimeBridge
     private static PlayAudio2DOnBusDelegate? _playAudio2DOnBus;
     private static PlayAudio3DOnBusDelegate? _playAudio3DOnBus;
     private static AudioClipInfoDelegate? _audioClipInfo;
+    private static PlayAudio2DOnBusFiltrosDelegate? _playAudio2DOnBusFiltros;
+    private static PlayAudio3DOnBusFiltrosDelegate? _playAudio3DOnBusFiltros;
+    private static SetSourceFiltersDelegate? _setSourceFilters;
+    private static SetListenerFiltersDelegate? _setListenerFilters;
 
     private static PlayParticlesDelegate? _playParticles;
     private static StopParticlesDelegate? _stopParticles;
@@ -365,6 +369,11 @@ public static class RuntimeBridge
         public IntPtr Resume;
         // Añadido AL FINAL (fachada F2): metadatos de un clip cargado.
         public IntPtr ClipInfo;
+        // Añadidos AL FINAL (.150): play con filtros y ajuste en caliente.
+        public IntPtr Play2DOnBusFiltros;
+        public IntPtr Play3DOnBusFiltros;
+        public IntPtr SetSourceFilters;
+        public IntPtr SetListenerFilters;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitAudioBridge")]
@@ -395,6 +404,15 @@ public static class RuntimeBridge
 
         if (callbacks->ClipInfo != IntPtr.Zero)
             _audioClipInfo = Marshal.GetDelegateForFunctionPointer<AudioClipInfoDelegate>(callbacks->ClipInfo);
+
+        if (callbacks->Play2DOnBusFiltros != IntPtr.Zero)
+            _playAudio2DOnBusFiltros = Marshal.GetDelegateForFunctionPointer<PlayAudio2DOnBusFiltrosDelegate>(callbacks->Play2DOnBusFiltros);
+        if (callbacks->Play3DOnBusFiltros != IntPtr.Zero)
+            _playAudio3DOnBusFiltros = Marshal.GetDelegateForFunctionPointer<PlayAudio3DOnBusFiltrosDelegate>(callbacks->Play3DOnBusFiltros);
+        if (callbacks->SetSourceFilters != IntPtr.Zero)
+            _setSourceFilters = Marshal.GetDelegateForFunctionPointer<SetSourceFiltersDelegate>(callbacks->SetSourceFilters);
+        if (callbacks->SetListenerFilters != IntPtr.Zero)
+            _setListenerFilters = Marshal.GetDelegateForFunctionPointer<SetListenerFiltersDelegate>(callbacks->SetListenerFilters);
 
         Log(2, "GlassEngine.Core AudioBridge inicializado exitosamente desde Rust.");
     }
@@ -506,6 +524,40 @@ public static class RuntimeBridge
         {
             Marshal.FreeCoTaskMem(utf8);
         }
+    }
+
+    /// <summary>
+    /// Reproduce en 3D con la cadena de filtros del GameObject ya
+    /// montada (.150). Sin puente de filtros (host anterior) cae a
+    /// la reproducción con bus de siempre: suena, sin filtrar.
+    /// </summary>
+    public static ulong PlayAudio3DOnBusFiltros(string clipName, string busName, Vector3 position, float volume, float pitch, bool looping, FiltrosFuenteFfi filtros)
+    {
+        if (_playAudio3DOnBusFiltros is null)
+            return PlayAudio3DOnBus(clipName, busName, position, volume, pitch, looping);
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(clipName);
+        IntPtr busUtf8 = Marshal.StringToCoTaskMemUTF8(busName);
+        try
+        {
+            return _playAudio3DOnBusFiltros(utf8, busUtf8, position.X, position.Y, position.Z, volume, pitch, looping, in filtros);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+            Marshal.FreeCoTaskMem(busUtf8);
+        }
+    }
+
+    /// <summary>Aplica en caliente los filtros a una fuente viva.</summary>
+    public static void SetSourceFilters(ulong handle, FiltrosFuenteFfi filtros)
+    {
+        _setSourceFilters?.Invoke(handle, in filtros);
+    }
+
+    /// <summary>Filtros del AudioListener: procesan todo lo que llega.</summary>
+    public static void SetListenerFilters(FiltrosFuenteFfi filtros)
+    {
+        _setListenerFilters?.Invoke(in filtros);
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitParticleBridge")]

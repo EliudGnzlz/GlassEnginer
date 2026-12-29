@@ -5261,10 +5261,32 @@ private int _layer;
         private ulong Reproducir(string nombre, float escala, bool bucle)
         {
             float v = VolumenEfectivo(escala);
+            // Filtros del GameObject (.150): si hay alguno activo, la
+            // voz nace con su cadena montada, como en Unity.
+            var filtros = FiltrosAudio.Recoger(gameObject);
+            if (filtros.Flags != 0)
+            {
+                string bus = _outputAudioMixerGroup != null
+                    && !string.IsNullOrEmpty(_outputAudioMixerGroup.name)
+                    ? _outputAudioMixerGroup.name
+                    : "Sfx";
+                return RuntimeBridge.PlayAudio3DOnBusFiltros(nombre, bus,
+                    transform.position, v, pitch, bucle, filtros);
+            }
             if (_outputAudioMixerGroup != null && !string.IsNullOrEmpty(_outputAudioMixerGroup.name))
                 return RuntimeBridge.PlayAudio3DOnBus(nombre, _outputAudioMixerGroup.name,
                     transform.position, v, pitch, bucle);
             return RuntimeBridge.PlayAudio3D(nombre, transform.position, v, pitch, bucle);
+        }
+
+        /// <summary>
+        /// Aplica en caliente los filtros actuales del GameObject a
+        /// la voz viva (cambio de propiedad o de enabled en Play).
+        /// </summary>
+        internal void AplicarFiltrosEnCaliente()
+        {
+            if (_handle != 0)
+                RuntimeBridge.SetSourceFilters(_handle, FiltrosAudio.Recoger(gameObject));
         }
 
         public void Play()

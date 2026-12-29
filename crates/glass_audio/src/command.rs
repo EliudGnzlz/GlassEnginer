@@ -1,6 +1,7 @@
 use crossbeam_queue::ArrayQueue;
 
 use crate::buses::BusId;
+use crate::filtros::FiltrosFuente;
 
 pub type SoundHandle = u64;
 
@@ -16,6 +17,7 @@ pub enum AudioCommand {
         pitch: f32,
         looping: bool,
         bus: BusId,
+        filtros: FiltrosFuente,
         handle: SoundHandle,
     },
     Play3D {
@@ -25,7 +27,15 @@ pub enum AudioCommand {
         pitch: f32,
         looping: bool,
         bus: BusId,
+        filtros: FiltrosFuente,
         handle: SoundHandle,
+    },
+    SetSourceFilters {
+        handle: SoundHandle,
+        filtros: FiltrosFuente,
+    },
+    SetListenerFilters {
+        filtros: FiltrosFuente,
     },
     SetSourcePosition {
         handle: SoundHandle,

@@ -60,3 +60,69 @@ fn test_audio_system_lifecycle_and_playback() {
 
     thread::sleep(Duration::from_millis(30));
 }
+
+/// Sonda .150 por la ruta real (FFI -> manager -> cola -> backend):
+/// una fuente nace con los filtros de su GameObject, el ajuste en
+/// caliente los cambia y el espejo del manager lo mide.
+#[test]
+fn filtros_por_ffi_nacen_y_se_ajustan_en_caliente() {
+    use glass_audio::ffi::FiltrosFuenteFfi;
+    use glass_audio::{
+        glass_audio_play_3d_on_bus_filtros, glass_audio_set_source_filters, BusId,
+    };
+    let audio = Arc::new(AudioSystem::new());
+    register_global_audio_system(audio.clone());
+    let filtros = FiltrosFuenteFfi {
+        flags: 1 | 16,
+        low_cutoff: 800.0,
+        low_q: 2.0,
+        echo_delay_ms: 250.0,
+        echo_decay_ratio: 0.5,
+        ..Default::default()
+    };
+    let handle = unsafe {
+        let clip = std::ffi::CString::new("beep_440").unwrap();
+        let bus = std::ffi::CString::new("Sfx").unwrap();
+        glass_audio_play_3d_on_bus_filtros(
+            clip.as_ptr(),
+            bus.as_ptr(),
+            0.0,
+            0.0,
+            0.0,
+            0.5,
+            1.0,
+            true,
+            &filtros,
+        )
+    };
+    assert!(handle > 0);
+    let info = audio
+        .sources_snapshot()
+        .into_iter()
+        .find(|(h, _)| *h == handle)
+        .map(|(_, i)| i)
+        .expect("fuente registrada en el espejo");
+    assert_eq!(info.bus, BusId::Sfx);
+    assert_eq!(info.filtros.low_pass, Some((800.0, 2.0)));
+    assert_eq!(info.filtros.echo, Some((250.0, 0.5)));
+    assert_eq!(info.filtros.distortion, None);
+
+    // En caliente: fuera low-pass/eco, entra distorsión acotada.
+    let nuevos = FiltrosFuenteFfi {
+        flags: 4,
+        distortion_level: 2.0,
+        ..Default::default()
+    };
+    unsafe { glass_audio_set_source_filters(handle, &nuevos) };
+    thread::sleep(Duration::from_millis(50));
+    let info = audio
+        .sources_snapshot()
+        .into_iter()
+        .find(|(h, _)| *h == handle)
+        .map(|(_, i)| i)
+        .expect("fuente sigue viva tras el ajuste");
+    assert_eq!(info.filtros.low_pass, None);
+    assert_eq!(info.filtros.echo, None);
+    assert_eq!(info.filtros.distortion, Some(1.0), "acotado a rango Unity");
+    audio.stop(handle);
+}

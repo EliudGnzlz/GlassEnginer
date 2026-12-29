@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use crate::backend::{AudioBackend, KiraBackend, NullBackend};
 use crate::buses::{BusId, BusMixer, BusSnapshot};
 use crate::command::{AudioCommand, CommandQueue, SoundHandle};
+use crate::filtros::FiltrosFuente;
 use crate::procedural::{beep_440, beep_880};
 
 /// Espejo en el hilo principal de una fuente viva: lo mantiene el
@@ -17,6 +18,8 @@ pub struct SourceInfo {
     pub bus: BusId,
     pub position: Option<[f32; 3]>,
     pub occluded: bool,
+    /// Filtros del GameObject aplicados a la fuente (.150).
+    pub filtros: FiltrosFuente,
 }
 
 /// Registro de clips de disco: nombre → (ruta, tamaño, mtime).
@@ -86,11 +89,17 @@ impl AudioSystem {
                             AudioCommand::LoadClip { name, wav_bytes } => {
                                 backend.load_clip(&name, wav_bytes);
                             }
-                            AudioCommand::Play2D { name, volume, pitch, looping, bus, handle } => {
-                                backend.play_2d(&name, volume, pitch, looping, bus, handle);
+                            AudioCommand::Play2D { name, volume, pitch, looping, bus, filtros, handle } => {
+                                backend.play_2d(&name, crate::backend::Play2dParams { volume, pitch, looping, bus, filtros }, handle);
                             }
-                            AudioCommand::Play3D { name, position, volume, pitch, looping, bus, handle } => {
-                                backend.play_3d(&name, crate::backend::Play3dParams { position, volume, pitch, looping, bus }, handle);
+                            AudioCommand::Play3D { name, position, volume, pitch, looping, bus, filtros, handle } => {
+                                backend.play_3d(&name, crate::backend::Play3dParams { position, volume, pitch, looping, bus, filtros }, handle);
+                            }
+                            AudioCommand::SetSourceFilters { handle, filtros } => {
+                                backend.set_source_filters(handle, filtros);
+                            }
+                            AudioCommand::SetListenerFilters { filtros } => {
+                                backend.set_listener_filters(filtros);
                             }
                             AudioCommand::SetSourcePosition { handle, position } => {
                                 backend.set_source_position(handle, position);
@@ -211,6 +220,13 @@ impl AudioSystem {
     }
 
     pub fn play_2d_on_bus(&self, name: impl Into<String>, volume: f32, pitch: f32, looping: bool, bus: BusId) -> SoundHandle {
+        self.play_2d_con_filtros(name, volume, pitch, looping, bus, FiltrosFuente::default())
+    }
+
+    /// Como `play_2d_on_bus` pero la fuente nace con la cadena de
+    /// filtros de su GameObject ya montada (.150).
+    pub fn play_2d_con_filtros(&self, name: impl Into<String>, volume: f32, pitch: f32, looping: bool, bus: BusId, filtros: FiltrosFuente) -> SoundHandle {
+        let filtros = filtros.acotados();
         let handle = self.generate_handle();
         self.command_queue.push(AudioCommand::Play2D {
             name: name.into(),
@@ -218,10 +234,11 @@ impl AudioSystem {
             pitch,
             looping,
             bus,
+            filtros,
             handle,
         });
         if let Ok(mut sources) = self.sources.lock() {
-            sources.insert(handle, SourceInfo { bus, position: None, occluded: false });
+            sources.insert(handle, SourceInfo { bus, position: None, occluded: false, filtros });
         }
         handle
     }
@@ -231,6 +248,13 @@ impl AudioSystem {
     }
 
     pub fn play_3d_on_bus(&self, name: impl Into<String>, position: [f32; 3], volume: f32, pitch: f32, looping: bool, bus: BusId) -> SoundHandle {
+        self.play_3d_con_filtros(name, position, volume, pitch, looping, bus, FiltrosFuente::default())
+    }
+
+    /// Como `play_3d_on_bus` pero la fuente nace con la cadena de
+    /// filtros de su GameObject ya montada (.150).
+    pub fn play_3d_con_filtros(&self, name: impl Into<String>, position: [f32; 3], volume: f32, pitch: f32, looping: bool, bus: BusId, filtros: FiltrosFuente) -> SoundHandle {
+        let filtros = filtros.acotados();
         let handle = self.generate_handle();
         self.command_queue.push(AudioCommand::Play3D {
             name: name.into(),
@@ -239,12 +263,32 @@ impl AudioSystem {
             pitch,
             looping,
             bus,
+            filtros,
             handle,
         });
         if let Ok(mut sources) = self.sources.lock() {
-            sources.insert(handle, SourceInfo { bus, position: Some(position), occluded: false });
+            sources.insert(handle, SourceInfo { bus, position: Some(position), occluded: false, filtros });
         }
         handle
+    }
+
+    /// Aplica en caliente los filtros del GameObject a una fuente
+    /// viva (propiedad o `enabled` cambiados durante Play).
+    pub fn set_source_filters(&self, handle: SoundHandle, filtros: FiltrosFuente) {
+        let filtros = filtros.acotados();
+        if let Ok(mut sources) = self.sources.lock() {
+            if let Some(info) = sources.get_mut(&handle) {
+                info.filtros = filtros;
+            }
+        }
+        self.command_queue.push(AudioCommand::SetSourceFilters { handle, filtros });
+    }
+
+    /// Filtros del GameObject del AudioListener (procesan todo).
+    pub fn set_listener_filters(&self, filtros: FiltrosFuente) {
+        self.command_queue.push(AudioCommand::SetListenerFilters {
+            filtros: filtros.acotados(),
+        });
     }
 
     pub fn set_source_position(&self, handle: SoundHandle, position: [f32; 3]) {

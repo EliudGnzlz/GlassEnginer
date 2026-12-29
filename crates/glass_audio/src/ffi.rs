@@ -262,3 +262,150 @@ pub unsafe extern "C" fn glass_audio_resume(handle: SoundHandle) {
         sys.resume(handle);
     }
 }
+
+/// Filtros de una fuente tal como cruzan el puente C# (.150).
+/// `flags`: 1 low-pass, 2 high-pass, 4 distorsión, 8 reverb,
+/// 16 eco. Solo se leen los campos del filtro marcado; el resto
+/// puede venir a cero. Espejo exacto de `FiltrosFuenteFfi` en C#.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FiltrosFuenteFfi {
+    pub flags: u32,
+    pub low_cutoff: f32,
+    pub low_q: f32,
+    pub high_cutoff: f32,
+    pub high_q: f32,
+    pub distortion_level: f32,
+    pub reverb_decay_time: f32,
+    pub reverb_room: f32,
+    pub reverb_level: f32,
+    pub reverb_decay_hf_ratio: f32,
+    pub echo_delay_ms: f32,
+    pub echo_decay_ratio: f32,
+}
+
+impl From<FiltrosFuenteFfi> for crate::filtros::FiltrosFuente {
+    fn from(f: FiltrosFuenteFfi) -> Self {
+        crate::filtros::FiltrosFuente {
+            low_pass: (f.flags & 1 != 0).then_some((f.low_cutoff, f.low_q)),
+            high_pass: (f.flags & 2 != 0).then_some((f.high_cutoff, f.high_q)),
+            distortion: (f.flags & 4 != 0).then_some(f.distortion_level),
+            reverb: (f.flags & 8 != 0).then_some(crate::filtros::ReverbParams {
+                decay_time: f.reverb_decay_time,
+                room: f.reverb_room,
+                reverb_level: f.reverb_level,
+                decay_hf_ratio: f.reverb_decay_hf_ratio,
+            }),
+            echo: (f.flags & 16 != 0).then_some((f.echo_delay_ms, f.echo_decay_ratio)),
+        }
+        .acotados()
+    }
+}
+
+fn filtros_desde_puente(filtros: *const FiltrosFuenteFfi) -> crate::filtros::FiltrosFuente {
+    if filtros.is_null() {
+        return crate::filtros::FiltrosFuente::default();
+    }
+    // SAFETY: el contrato del puente exige un puntero legible a la
+    // struct durante la llamada (o null, ya comprobado).
+    crate::filtros::FiltrosFuente::from(unsafe { *filtros })
+}
+
+/// Reproduce en 2D con la cadena de filtros del GameObject ya
+/// montada (.150). Como `glass_audio_play_2d_on_bus` + filtros.
+///
+/// # Safety
+/// `clip_utf8`/`bus_utf8` null o cadenas C válidas; `filtros` null
+/// o puntero legible a `FiltrosFuenteFfi` durante la llamada.
+#[no_mangle]
+pub unsafe extern "C" fn glass_audio_play_2d_on_bus_filtros(
+    clip_utf8: *const c_char,
+    bus_utf8: *const c_char,
+    volume: f32,
+    pitch: f32,
+    looping: bool,
+    filtros: *const FiltrosFuenteFfi,
+) -> SoundHandle {
+    if clip_utf8.is_null() {
+        return 0;
+    }
+    let clip_str = match CStr::from_ptr(clip_utf8).to_str() {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+    let bus = bus_desde_puente(bus_utf8);
+    if let Some(sys) = get_global_audio_system() {
+        sys.play_2d_con_filtros(clip_str, volume, pitch, looping, bus, filtros_desde_puente(filtros))
+    } else {
+        0
+    }
+}
+
+/// Reproduce en 3D con la cadena de filtros del GameObject ya
+/// montada (.150). Como `glass_audio_play_3d_on_bus` + filtros.
+///
+/// # Safety
+/// `clip_utf8`/`bus_utf8` null o cadenas C válidas; `filtros` null
+/// o puntero legible a `FiltrosFuenteFfi` durante la llamada.
+#[no_mangle]
+pub unsafe extern "C" fn glass_audio_play_3d_on_bus_filtros(
+    clip_utf8: *const c_char,
+    bus_utf8: *const c_char,
+    pos_x: f32,
+    pos_y: f32,
+    pos_z: f32,
+    volume: f32,
+    pitch: f32,
+    looping: bool,
+    filtros: *const FiltrosFuenteFfi,
+) -> SoundHandle {
+    if clip_utf8.is_null() {
+        return 0;
+    }
+    let clip_str = match CStr::from_ptr(clip_utf8).to_str() {
+        Ok(s) => s,
+        Err(_) => return 0,
+    };
+    let bus = bus_desde_puente(bus_utf8);
+    if let Some(sys) = get_global_audio_system() {
+        sys.play_3d_con_filtros(
+            clip_str,
+            [pos_x, pos_y, pos_z],
+            volume,
+            pitch,
+            looping,
+            bus,
+            filtros_desde_puente(filtros),
+        )
+    } else {
+        0
+    }
+}
+
+/// Aplica en caliente los filtros del GameObject a una fuente viva.
+///
+/// # Safety
+/// `filtros` null o puntero legible a `FiltrosFuenteFfi` durante
+/// la llamada; admite cualquier `handle`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_audio_set_source_filters(
+    handle: SoundHandle,
+    filtros: *const FiltrosFuenteFfi,
+) {
+    if let Some(sys) = get_global_audio_system() {
+        sys.set_source_filters(handle, filtros_desde_puente(filtros));
+    }
+}
+
+/// Aplica los filtros del GameObject del AudioListener: procesan
+/// todo lo que llega al oyente, como en Unity.
+///
+/// # Safety
+/// `filtros` null o puntero legible a `FiltrosFuenteFfi` durante
+/// la llamada.
+#[no_mangle]
+pub unsafe extern "C" fn glass_audio_set_listener_filters(filtros: *const FiltrosFuenteFfi) {
+    if let Some(sys) = get_global_audio_system() {
+        sys.set_listener_filters(filtros_desde_puente(filtros));
+    }
+}

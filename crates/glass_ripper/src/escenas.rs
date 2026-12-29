@@ -70,9 +70,9 @@ pub struct PrefabConvertido {
 }
 
 /// Componentes que se agrupan por `m_GameObject`.
-const CLASES_COMPONENTE: [i32; 42] = [
+const CLASES_COMPONENTE: [i32; 43] = [
     4, 20, 23, 33, 54, 59, 64, 65, 81, 82, 95, 96, 108, 114, 120, 135, 136, 137, 143, 145, 146,
-    147, 149, 153, 154, 164, 165, 169, 170, 198, 199, 215, 218, 222, 223, 224, 225, 895512359,
+    147, 149, 153, 154, 164, 165, 168, 169, 170, 198, 199, 215, 218, 222, 223, 224, 225, 895512359,
     1773428102, 1818360608, 1818360609, 1818360610,
 ];
 
@@ -650,6 +650,7 @@ fn nombre_componente(clase: i32) -> Option<&'static str> {
         82 => "AudioSource",
         164 => "AudioReverbFilter",
         165 => "AudioHighPassFilter",
+        168 => "AudioEchoFilter",
         169 => "AudioLowPassFilter",
         170 => "AudioDistortionFilter",
         96 => "TrailRenderer",
@@ -1134,7 +1135,7 @@ impl<'c, 'a> Estado<'c, 'a> {
                         renderer = Some(c);
                     }
                 }
-                20 | 81 | 82 | 95 | 96 | 108 | 120 | 164 | 165 | 169 | 170 | 198 | 199 | 215 | 218 | 222 | 223 | 225
+                20 | 81 | 82 | 95 | 96 | 108 | 120 | 164 | 165 | 168 | 169 | 170 | 198 | 199 | 215 | 218 | 222 | 223 | 225
                 | 895512359 | 1773428102 | 1818360608 | 1818360609 | 1818360610 => {
                     self.aplicar_componente_doc(&mut e, c);
                     if let Some(nombre) = nombre_componente(c.clase) {

@@ -159,6 +159,12 @@ struct AudioBridgeCallbacks {
     resume: *const c_void,
     // Añadido AL FINAL (fachada F2): metadatos de un clip cargado.
     clip_info: *const c_void,
+    // Añadidos AL FINAL (.150): play con filtros del GameObject y
+    // ajuste de filtros en caliente.
+    play_2d_on_bus_filtros: *const c_void,
+    play_3d_on_bus_filtros: *const c_void,
+    set_source_filters: *const c_void,
+    set_listener_filters: *const c_void,
 }
 
 type InitParticleBridgeFn = unsafe extern "system" fn(
@@ -1332,6 +1338,10 @@ impl ScriptHost {
                 pause: glass_audio::glass_audio_pause as *const c_void,
                 resume: glass_audio::glass_audio_resume as *const c_void,
                 clip_info: glass_audio::glass_audio_clip_info as *const c_void,
+                play_2d_on_bus_filtros: glass_audio::glass_audio_play_2d_on_bus_filtros as *const c_void,
+                play_3d_on_bus_filtros: glass_audio::glass_audio_play_3d_on_bus_filtros as *const c_void,
+                set_source_filters: glass_audio::glass_audio_set_source_filters as *const c_void,
+                set_listener_filters: glass_audio::glass_audio_set_listener_filters as *const c_void,
             };
             let audio_callbacks = validar_tabla_callbacks("Audio", audio_callbacks);
             unsafe {
