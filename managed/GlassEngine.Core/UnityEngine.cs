@@ -4260,6 +4260,11 @@ private int _layer;
             comp.name = typeof(T).Name;
             comp.AnadidoPorCodigo = true;
             _components.Add(comp);
+            // Un filtro de audio añadido en caliente empuja su
+            // estado a la fuente/listener vivos (.150, peces).
+            if (comp is AudioLowPassFilter or AudioHighPassFilter
+                or AudioDistortionFilter or AudioReverbFilter or AudioEchoFilter)
+                FiltrosAudio.Empujar(comp);
             // Un MonoBehaviour añadido por código recibe Awake/OnEnable
             // en el acto si se juega y el objeto está activo (PS-7).
             if (comp is MonoBehaviour mb)

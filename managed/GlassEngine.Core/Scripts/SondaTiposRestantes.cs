@@ -127,12 +127,14 @@ namespace GlassEngine.Core.Scripts
             dist.distortionLevel = 2f;
             echo.delay = 1f;
             echo.decayRatio = -1f;
+            echo.dryMix = 2f;
+            echo.wetMix = 0.25f;
             Resultado("FiltrosAudio150",
                 filtro.cutoffFrequency == 10f && filtro.lowpassResonanceQ == 10f
                 && high.cutoffFrequency == 5000f && high.highpassResonanceQ == 1f
                 && dist.distortionLevel == 1f
                 && echo.delay == 10f && echo.decayRatio == 0f
-                && echo.dryMix == 1f && echo.wetMix == 1f
+                && echo.dryMix == 1f && echo.wetMix == 0.25f
                 && reverb.decayTime == 1.49f && reverb.room == -1000f
                 && reverb.reverbPreset == AudioReverbPreset.Generic,
                 $"low={filtro.cutoffFrequency}/{filtro.lowpassResonanceQ} high={high.cutoffFrequency} dist={dist.distortionLevel} echo={echo.delay}/{echo.decayRatio} reverb={reverb.decayTime}/{reverb.room}");

@@ -58,6 +58,6 @@ pub use ffi::{
     glass_audio_set_source_filters,
     glass_audio_set_source_position, glass_audio_stop, register_global_audio_system,
 };
-pub use filtros::FiltrosFuente;
+pub use filtros::{EchoParams, FiltrosFuente, ReverbParams};
 pub use manager::AudioSystem;
 pub use procedural::{beep_440, beep_880, generate_tone};

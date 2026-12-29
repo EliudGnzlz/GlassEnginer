@@ -78,6 +78,8 @@ fn filtros_por_ffi_nacen_y_se_ajustan_en_caliente() {
         low_q: 2.0,
         echo_delay_ms: 250.0,
         echo_decay_ratio: 0.5,
+        echo_dry_mix: 1.0,
+        echo_wet_mix: 0.25,
         ..Default::default()
     };
     let handle = unsafe {
@@ -104,7 +106,7 @@ fn filtros_por_ffi_nacen_y_se_ajustan_en_caliente() {
         .expect("fuente registrada en el espejo");
     assert_eq!(info.bus, BusId::Sfx);
     assert_eq!(info.filtros.low_pass, Some((800.0, 2.0)));
-    assert_eq!(info.filtros.echo, Some((250.0, 0.5)));
+    assert_eq!(info.filtros.echo.map(|e| (e.delay_ms, e.decay_ratio, e.dry_mix, e.wet_mix)), Some((250.0, 0.5, 1.0, 0.25)));
     assert_eq!(info.filtros.distortion, None);
 
     // En caliente: fuera low-pass/eco, entra distorsión acotada.

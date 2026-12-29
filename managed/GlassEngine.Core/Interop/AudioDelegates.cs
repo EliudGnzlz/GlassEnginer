@@ -51,6 +51,8 @@ public struct FiltrosFuenteFfi
     public float ReverbDecayHfRatio;
     public float EchoDelayMs;
     public float EchoDecayRatio;
+    public float EchoDryMix;
+    public float EchoWetMix;
 }
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

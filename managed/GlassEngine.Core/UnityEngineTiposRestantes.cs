@@ -395,13 +395,23 @@ namespace UnityEngine
         {
             _activo = this;
             // Los filtros de su GameObject procesan todo lo que
-            // llega al oyente, como en Unity (.150).
+            // llega al oyente, como en Unity (.150). Límite
+            // declarado del DSP: el delay del eco del listener
+            // queda en 500 ms (la pista principal no se recrea y
+            // kira fija el delay al crear el efecto); en la
+            // fuente el delay sí es exacto.
             RuntimeBridge.SetListenerFilters(FiltrosAudio.Recoger(gameObject));
         }
 
         protected virtual void OnDisable()
         {
-            if (_activo == this) _activo = null;
+            if (_activo == this)
+            {
+                _activo = null;
+                // Sin listener activo la cadena principal vuelve a
+                // neutro: ningún filtro queda colgado (peces .150).
+                RuntimeBridge.SetListenerFilters(new FiltrosFuenteFfi());
+            }
         }
     }
 
@@ -455,6 +465,8 @@ namespace UnityEngine
                 f.Flags |= 16;
                 f.EchoDelayMs = echo.delay;
                 f.EchoDecayRatio = echo.decayRatio;
+                f.EchoDryMix = echo.dryMix;
+                f.EchoWetMix = echo.wetMix;
             }
             return f;
         }
@@ -469,7 +481,8 @@ namespace UnityEngine
             var go = filtro.gameObject;
             if (go == null) return;
             go.GetComponent<AudioSource>()?.AplicarFiltrosEnCaliente();
-            if (go.GetComponent<AudioListener>() != null)
+            var listener = go.GetComponent<AudioListener>();
+            if (listener != null && listener.enabled)
                 RuntimeBridge.SetListenerFilters(Recoger(go));
         }
 
@@ -570,11 +583,22 @@ namespace UnityEngine
             set { _decayRatio = FiltrosAudio.Acotar(value, 0f, 1f, 0.5f); FiltrosAudio.Empujar(this); }
         }
 
+        private float _dryMix = 1f;
+        private float _wetMix = 1f;
+
         /// <summary>Volumen de la señal original (0..1, defecto 1).</summary>
-        public float dryMix { get; set; } = 1f;
+        public float dryMix
+        {
+            get => _dryMix;
+            set { _dryMix = FiltrosAudio.Acotar(value, 0f, 1f, 1f); FiltrosAudio.Empujar(this); }
+        }
 
         /// <summary>Volumen de la señal con eco (0..1, defecto 1).</summary>
-        public float wetMix { get; set; } = 1f;
+        public float wetMix
+        {
+            get => _wetMix;
+            set { _wetMix = FiltrosAudio.Acotar(value, 0f, 1f, 1f); FiltrosAudio.Empujar(this); }
+        }
 
         internal override void OnEnabledChanged(bool value) => FiltrosAudio.Empujar(this);
     }
@@ -596,7 +620,9 @@ namespace UnityEngine
     /// mandos con equivalente en el DSP (decayTime, room,
     /// reverbLevel, decayHFRatio) procesan de verdad; el resto se
     /// guarda con sus defectos de Unity. Con preset Off no procesa,
-    /// como en Unity.
+    /// como en Unity. Límite declarado: un preset distinto de
+    /// User/Off no carga el bundle EAX de Unity (sin tabla oficial
+    /// publicada); procesa con los parámetros guardados.
     /// </summary>
     public class AudioReverbFilter : Behaviour
     {

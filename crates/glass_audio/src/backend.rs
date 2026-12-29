@@ -19,7 +19,7 @@ use kira::{
 };
 use crate::buses::{BusId, BusMixer};
 use crate::command::SoundHandle;
-use crate::filtros::{distortion_a_kira, echo_feedback_db, reverb_a_kira, FiltrosFuente};
+use crate::filtros::{cola_segundos, distortion_a_kira, echo_feedback_db, echo_mix_kira, reverb_a_kira, FiltrosFuente};
 
 /// Parameters of a 3D playback request to a backend, grouped so
 /// `play_3d` does not take them loose (Clippy too_many_arguments).
@@ -98,9 +98,9 @@ impl CadenaEfectos {
             None => self.reverb.set_mix(Mix::DRY, t),
         }
         match f.echo {
-            Some((_, decay)) => {
-                self.echo.set_feedback(Decibels(echo_feedback_db(decay) as f32), t);
-                self.echo.set_mix(Mix(0.5), t);
+            Some(e) => {
+                self.echo.set_feedback(Decibels(echo_feedback_db(e.decay_ratio) as f32), t);
+                self.echo.set_mix(Mix(echo_mix_kira(e)), t);
             }
             None => self.echo.set_mix(Mix::DRY, t),
         }
@@ -143,12 +143,12 @@ macro_rules! montar_cadena {
         let echo = $builder.add_effect(
             DelayBuilder::new()
                 .delay_time(std::time::Duration::from_millis(
-                    f.echo.map(|(d, _)| d as u64).unwrap_or(500),
+                    f.echo.map(|e| e.delay_ms as u64).unwrap_or(500),
                 ))
                 .feedback(Decibels(
-                    f.echo.map(|(_, decay)| echo_feedback_db(decay)).unwrap_or(-60.0) as f32,
+                    f.echo.map(|e| echo_feedback_db(e.decay_ratio)).unwrap_or(-60.0) as f32,
                 ))
-                .mix(if f.echo.is_some() { Mix(0.5) } else { Mix::DRY }),
+                .mix(f.echo.map(|e| Mix(echo_mix_kira(e))).unwrap_or(Mix::DRY)),
         );
         CadenaEfectos { low_pass, high_pass, distortion, reverb, echo }
     }};
@@ -188,6 +188,8 @@ struct SpatialSource {
     cadena: CadenaEfectos,
     bus: BusId,
     base_volume: f32,
+    filtros: FiltrosFuente,
+    parado_desde: Option<std::time::Instant>,
 }
 
 /// Fuente 2D viva: su subpista (bajo el bus) con la cadena de
@@ -196,6 +198,8 @@ struct Fuente2d {
     _track: TrackHandle,
     sound: StaticSoundHandle,
     cadena: CadenaEfectos,
+    filtros: FiltrosFuente,
+    parado_desde: Option<std::time::Instant>,
 }
 
 pub struct KiraBackend {
@@ -297,7 +301,6 @@ impl AudioBackend for KiraBackend {
     fn play_2d(&mut self, name: &str, params: Play2dParams, handle: SoundHandle) -> bool {
         let Play2dParams { volume, pitch, looping, bus, filtros } = params;
         let filtros = filtros.acotados();
-        self.active_2d.retain(|_, f| f.sound.state() != PlaybackState::Stopped);
         let sound_data = match self.clips.get(name) {
             Some(d) => d.clone(),
             None => {
@@ -329,7 +332,7 @@ impl AudioBackend for KiraBackend {
                 Ok(sound_handle) => {
                     self.active_2d.insert(
                         handle,
-                        Fuente2d { _track: track, sound: sound_handle, cadena },
+                        Fuente2d { _track: track, sound: sound_handle, cadena, filtros, parado_desde: None },
                     );
                     true
                 }
@@ -348,7 +351,6 @@ impl AudioBackend for KiraBackend {
     fn play_3d(&mut self, name: &str, params: Play3dParams, handle: SoundHandle) -> bool {
         let Play3dParams { position, volume, pitch, looping, bus, filtros } = params;
         let filtros = filtros.acotados();
-        self.active_3d.retain(|_, src| src.sound.state() != PlaybackState::Stopped);
         let sound_data = match self.clips.get(name) {
             Some(d) => d.clone(),
             None => {
@@ -392,6 +394,8 @@ impl AudioBackend for KiraBackend {
                             cadena,
                             bus,
                             base_volume: volume,
+                            filtros,
+                            parado_desde: None,
                         });
                         true
                     }
@@ -477,9 +481,11 @@ impl AudioBackend for KiraBackend {
     fn set_source_filters(&mut self, handle: SoundHandle, filtros: FiltrosFuente) {
         let filtros = filtros.acotados();
         if let Some(fuente) = self.active_2d.get_mut(&handle) {
+            fuente.filtros = filtros;
             fuente.cadena.aplicar(filtros);
         }
         if let Some(src) = self.active_3d.get_mut(&handle) {
+            src.filtros = filtros;
             src.cadena.aplicar(filtros);
         }
     }
@@ -489,6 +495,25 @@ impl AudioBackend for KiraBackend {
     }
 
     fn tick(&mut self, now: f64) {
+        // Reciclaje sin cortar colas (peces .150): una fuente
+        // parada con eco/reverb sigue viva su cola; sin ellos se
+        // retira en el acto. Antes el retain al reproducir dropeaba
+        // la pista y la cola moría con el clip seco.
+        let ahora = std::time::Instant::now();
+        self.active_2d.retain(|_, f| {
+            if f.sound.state() != PlaybackState::Stopped { return true; }
+            let cola = cola_segundos(f.filtros);
+            if cola <= 0.0 { return false; }
+            let desde = *f.parado_desde.get_or_insert(ahora);
+            ahora.duration_since(desde).as_secs_f32() < cola
+        });
+        self.active_3d.retain(|_, s| {
+            if s.sound.state() != PlaybackState::Stopped { return true; }
+            let cola = cola_segundos(s.filtros);
+            if cola <= 0.0 { return false; }
+            let desde = *s.parado_desde.get_or_insert(ahora);
+            ahora.duration_since(desde).as_secs_f32() < cola
+        });
         let efectivos = [
             self.mixer.effective(BusId::Master, now),
             self.mixer.effective(BusId::Music, now),
@@ -726,7 +751,7 @@ mod tests {
         let mut backend = NullBackend::new();
         let filtros = FiltrosFuente {
             low_pass: Some((800.0, 2.0)),
-            echo: Some((250.0, 0.5)),
+            echo: Some(crate::filtros::EchoParams { delay_ms: 250.0, decay_ratio: 0.5, dry_mix: 1.0, wet_mix: 0.25 }),
             ..Default::default()
         };
         assert!(backend.play_2d(

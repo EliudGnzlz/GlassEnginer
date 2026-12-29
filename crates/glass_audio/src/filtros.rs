@@ -22,8 +22,7 @@ pub struct FiltrosFuente {
     /// distortionLevel 0..=1
     pub distortion: Option<f32>,
     pub reverb: Option<ReverbParams>,
-    /// (delay ms, decayRatio 0..=1)
-    pub echo: Option<(f32, f32)>,
+    pub echo: Option<EchoParams>,
 }
 
 /// Parámetros de `AudioReverbFilter` que alimentan el DSP. Unity
@@ -40,6 +39,23 @@ pub struct ReverbParams {
     pub reverb_level: f32,
     /// decayHFRatio (defecto 0.83).
     pub decay_hf_ratio: f32,
+}
+
+/// Parámetros de `AudioEchoFilter` (Unity): delay 10..=5000 ms
+/// (defecto 500), decayRatio 0..=1 (defecto 0.5), dryMix y wetMix
+/// 0..=1 (defecto 1 y 1, suma aditiva en Unity).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EchoParams {
+    pub delay_ms: f32,
+    pub decay_ratio: f32,
+    pub dry_mix: f32,
+    pub wet_mix: f32,
+}
+
+impl Default for EchoParams {
+    fn default() -> Self {
+        Self { delay_ms: 500.0, decay_ratio: 0.5, dry_mix: 1.0, wet_mix: 1.0 }
+    }
 }
 
 impl Default for ReverbParams {
@@ -82,8 +98,13 @@ impl FiltrosFuente {
                 decay_hf_ratio: acotar(r.decay_hf_ratio, 0.1, 2.0, 0.83),
             });
         }
-        if let Some((d, decay)) = self.echo {
-            self.echo = Some((acotar(d, 10.0, 5_000.0, 500.0), acotar(decay, 0.0, 1.0, 0.5)));
+        if let Some(e) = self.echo {
+            self.echo = Some(EchoParams {
+                delay_ms: acotar(e.delay_ms, 10.0, 5_000.0, 500.0),
+                decay_ratio: acotar(e.decay_ratio, 0.0, 1.0, 0.5),
+                dry_mix: acotar(e.dry_mix, 0.0, 1.0, 1.0),
+                wet_mix: acotar(e.wet_mix, 0.0, 1.0, 1.0),
+            });
         }
         self
     }
@@ -114,8 +135,31 @@ pub fn echo_feedback_db(decay_ratio: f32) -> f64 {
     if d <= 0.001 {
         -60.0
     } else {
-        (20.0 * f64::from(d).log10()).max(-60.0)
+        (20.0 * f64::from(d).log10()).clamp(-60.0, -0.5)
     }
+}
+
+/// dryMix/wetMix aditivos de Unity a mix de kira (crossfade de
+/// potencia constante: salida = wet*sqrt(mix) + dry*sqrt(1-mix)).
+/// mix = wet^2/(dry^2+wet^2) conserva la proporción seco/húmedo;
+/// wet 0 = seco, dry 0 = solo eco, 1/1 = 0.5 (0.707 por lado).
+pub fn echo_mix_kira(e: EchoParams) -> f32 {
+    let e = FiltrosFuente { echo: Some(e), ..Default::default() }.acotados().echo.unwrap_or_default();
+    let seco = e.dry_mix * e.dry_mix;
+    let humedo = e.wet_mix * e.wet_mix;
+    if seco + humedo <= f32::EPSILON { 0.0 } else { humedo / (seco + humedo) }
+}
+
+/// Segundos de cola que una fuente parada debe seguir viva para no
+/// cortar el eco/reverb al reciclarla (peces .150). Sin eco ni
+/// reverb no hay cola; con ellos, el decay del reverb o unas
+/// repeticiones del eco, acotado a 10 s.
+pub fn cola_segundos(f: FiltrosFuente) -> f32 {
+    let f = f.acotados();
+    let mut cola = 0.0f32;
+    if let Some(r) = f.reverb { cola = cola.max(r.decay_time); }
+    if let Some(e) = f.echo { cola = cola.max(e.delay_ms / 1000.0 * 4.0); }
+    cola.min(10.0)
 }
 
 /// Parámetros Unity de reverb a (feedback, damping, mix) de kira.
@@ -152,13 +196,13 @@ mod tests {
             high_pass: Some((f32::NAN, f32::INFINITY)),
             distortion: Some(2.0),
             reverb: None,
-            echo: Some((1.0, -1.0)),
+            echo: Some(EchoParams { delay_ms: 1.0, decay_ratio: -1.0, dry_mix: 2.0, wet_mix: f32::NAN }),
         }
         .acotados();
         assert_eq!(f.low_pass, Some((10.0, 10.0)));
         assert_eq!(f.high_pass, Some((5_000.0, 1.0)));
         assert_eq!(f.distortion, Some(1.0));
-        assert_eq!(f.echo, Some((10.0, 0.0)));
+        assert_eq!(f.echo, Some(EchoParams { delay_ms: 10.0, decay_ratio: 0.0, dry_mix: 1.0, wet_mix: 1.0 }));
     }
 
     #[test]
@@ -171,7 +215,20 @@ mod tests {
     fn echo_decay_a_feedback() {
         assert_eq!(echo_feedback_db(0.0), -60.0);
         assert!((echo_feedback_db(0.5) + 6.02).abs() < 0.1);
-        assert!(echo_feedback_db(1.0) <= 0.0);
+        assert_eq!(echo_feedback_db(1.0), -0.5, "decayRatio 1 no autooscila");
+    }
+
+    #[test]
+    fn echo_mix_dry_wet_y_cola() {
+        let e = |dry, wet| EchoParams { dry_mix: dry, wet_mix: wet, ..Default::default() };
+        assert_eq!(echo_mix_kira(e(1.0, 1.0)), 0.5);
+        assert_eq!(echo_mix_kira(e(1.0, 0.0)), 0.0);
+        assert_eq!(echo_mix_kira(e(0.0, 1.0)), 1.0);
+        assert_eq!(cola_segundos(FiltrosFuente::default()), 0.0);
+        let con_eco = FiltrosFuente { echo: Some(EchoParams::default()), ..Default::default() };
+        assert_eq!(cola_segundos(con_eco), 2.0);
+        let con_reverb = FiltrosFuente { reverb: Some(ReverbParams::default()), ..Default::default() };
+        assert!((cola_segundos(con_reverb) - 1.49).abs() < 0.001);
     }
 
     #[test]

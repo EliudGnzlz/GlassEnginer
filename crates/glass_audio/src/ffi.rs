@@ -282,6 +282,8 @@ pub struct FiltrosFuenteFfi {
     pub reverb_decay_hf_ratio: f32,
     pub echo_delay_ms: f32,
     pub echo_decay_ratio: f32,
+    pub echo_dry_mix: f32,
+    pub echo_wet_mix: f32,
 }
 
 impl From<FiltrosFuenteFfi> for crate::filtros::FiltrosFuente {
@@ -296,7 +298,12 @@ impl From<FiltrosFuenteFfi> for crate::filtros::FiltrosFuente {
                 reverb_level: f.reverb_level,
                 decay_hf_ratio: f.reverb_decay_hf_ratio,
             }),
-            echo: (f.flags & 16 != 0).then_some((f.echo_delay_ms, f.echo_decay_ratio)),
+            echo: (f.flags & 16 != 0).then_some(crate::filtros::EchoParams {
+                delay_ms: f.echo_delay_ms,
+                decay_ratio: f.echo_decay_ratio,
+                dry_mix: f.echo_dry_mix,
+                wet_mix: f.echo_wet_mix,
+            }),
         }
         .acotados()
     }
