@@ -335,7 +335,16 @@ pub unsafe extern "C" fn glass_audio_play_2d_on_bus_filtros(
     };
     let bus = bus_desde_puente(bus_utf8);
     if let Some(sys) = get_global_audio_system() {
-        sys.play_2d_con_filtros(clip_str, volume, pitch, looping, bus, filtros_desde_puente(filtros))
+        sys.play_2d_con_filtros(
+            clip_str,
+            crate::backend::Play2dParams {
+                volume,
+                pitch,
+                looping,
+                bus,
+                filtros: filtros_desde_puente(filtros),
+            },
+        )
     } else {
         0
     }
@@ -371,12 +380,14 @@ pub unsafe extern "C" fn glass_audio_play_3d_on_bus_filtros(
     if let Some(sys) = get_global_audio_system() {
         sys.play_3d_con_filtros(
             clip_str,
-            [pos_x, pos_y, pos_z],
-            volume,
-            pitch,
-            looping,
-            bus,
-            filtros_desde_puente(filtros),
+            crate::backend::Play3dParams {
+                position: [pos_x, pos_y, pos_z],
+                volume,
+                pitch,
+                looping,
+                bus,
+                filtros: filtros_desde_puente(filtros),
+            },
         )
     } else {
         0

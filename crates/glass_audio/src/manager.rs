@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use crate::backend::{AudioBackend, KiraBackend, NullBackend};
+use crate::backend::{AudioBackend, KiraBackend, NullBackend, Play2dParams, Play3dParams};
 use crate::buses::{BusId, BusMixer, BusSnapshot};
 use crate::command::{AudioCommand, CommandQueue, SoundHandle};
 use crate::filtros::FiltrosFuente;
@@ -220,12 +220,13 @@ impl AudioSystem {
     }
 
     pub fn play_2d_on_bus(&self, name: impl Into<String>, volume: f32, pitch: f32, looping: bool, bus: BusId) -> SoundHandle {
-        self.play_2d_con_filtros(name, volume, pitch, looping, bus, FiltrosFuente::default())
+        self.play_2d_con_filtros(name, Play2dParams { volume, pitch, looping, bus, filtros: FiltrosFuente::default() })
     }
 
     /// Como `play_2d_on_bus` pero la fuente nace con la cadena de
     /// filtros de su GameObject ya montada (.150).
-    pub fn play_2d_con_filtros(&self, name: impl Into<String>, volume: f32, pitch: f32, looping: bool, bus: BusId, filtros: FiltrosFuente) -> SoundHandle {
+    pub fn play_2d_con_filtros(&self, name: impl Into<String>, params: Play2dParams) -> SoundHandle {
+        let Play2dParams { volume, pitch, looping, bus, filtros } = params;
         let filtros = filtros.acotados();
         let handle = self.generate_handle();
         self.command_queue.push(AudioCommand::Play2D {
@@ -248,12 +249,13 @@ impl AudioSystem {
     }
 
     pub fn play_3d_on_bus(&self, name: impl Into<String>, position: [f32; 3], volume: f32, pitch: f32, looping: bool, bus: BusId) -> SoundHandle {
-        self.play_3d_con_filtros(name, position, volume, pitch, looping, bus, FiltrosFuente::default())
+        self.play_3d_con_filtros(name, Play3dParams { position, volume, pitch, looping, bus, filtros: FiltrosFuente::default() })
     }
 
     /// Como `play_3d_on_bus` pero la fuente nace con la cadena de
     /// filtros de su GameObject ya montada (.150).
-    pub fn play_3d_con_filtros(&self, name: impl Into<String>, position: [f32; 3], volume: f32, pitch: f32, looping: bool, bus: BusId, filtros: FiltrosFuente) -> SoundHandle {
+    pub fn play_3d_con_filtros(&self, name: impl Into<String>, params: Play3dParams) -> SoundHandle {
+        let Play3dParams { position, volume, pitch, looping, bus, filtros } = params;
         let filtros = filtros.acotados();
         let handle = self.generate_handle();
         self.command_queue.push(AudioCommand::Play3D {
