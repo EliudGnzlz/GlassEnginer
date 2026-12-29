@@ -168,6 +168,14 @@ namespace GlassEngine.Core.Scripts
             public int SoOnEnableHijo;
             public int SoOnEnableContenedor;
             public int SoSegundaMismaInstancia;
+            // .152 ciclo SO domain reload (deltas, idempotente).
+            public int SoRegistroTrasDisable;
+            public int SoRegistroTrasEnable;
+            public int SoBlinkTrasEnable;
+            public int SoDeltaOnDisableCiclo1;
+            public int SoDeltaOnEnableCiclo1;
+            public int SoDeltaOnEnableCiclo2;
+            public int SoRegistroTrasCiclo2;
         }
 
         private const string Ns = "GlassEngine.Core.Scripts";
@@ -324,6 +332,40 @@ namespace GlassEngine.Core.Scripts
                 r.SoOnEnableContenedor = contenedor?.OnEnableVeces ?? -1;
                 r.SoSegundaMismaInstancia =
                     ReferenceEquals(contenedor, otra) ? 1 : 0;
+
+                // .152 blink primer Play: ciclo SO de domain
+                // reload. El contenedor registra sus parámetros
+                // runtime en OnEnable y los borra en OnDisable,
+                // como un grafo de movimiento. Antes del arreglo
+                // no había ciclo: el OnEnable de Edit era el único
+                // y el primer Play consultaba sin registrar (delta
+                // 0). Deltas para que la sonda sea idempotente si
+                // el lector Rust la llama dos veces en el proceso.
+                if (contenedor is not null)
+                {
+                    int onEnableBase = contenedor.OnEnableVeces;
+                    int onDisableBase = contenedor.OnDisableVeces;
+                    ScriptableObject.DeshabilitarCompartidosDomainReload(_ => { });
+                    r.SoRegistroTrasDisable = contenedor.RegistroRuntime.Count;
+                    r.SoDeltaOnDisableCiclo1 =
+                        contenedor.OnDisableVeces - onDisableBase;
+                    ScriptableObject.HabilitarCompartidosDomainReload(_ => { });
+                    r.SoRegistroTrasEnable = contenedor.RegistroRuntime.Count;
+                    r.SoDeltaOnEnableCiclo1 =
+                        contenedor.OnEnableVeces - onEnableBase;
+                    r.SoBlinkTrasEnable =
+                        contenedor.RegistroRuntime.TryGetValue(
+                            "blinkTarget", out Vector3 blinkSo)
+                        && blinkSo.x == 1f && blinkSo.y == 2f && blinkSo.z == 3f
+                            ? 1 : 0;
+                    // Segundo ciclo (Stop → Play): exactamente un
+                    // OnEnable más y registro sin duplicar.
+                    ScriptableObject.DeshabilitarCompartidosDomainReload(_ => { });
+                    ScriptableObject.HabilitarCompartidosDomainReload(_ => { });
+                    r.SoDeltaOnEnableCiclo2 =
+                        contenedor.OnEnableVeces - onEnableBase;
+                    r.SoRegistroTrasCiclo2 = contenedor.RegistroRuntime.Count;
+                }
             }
 
             return r;
@@ -339,8 +381,32 @@ namespace GlassEngine.Core.Scripts
         public List<AbiertosProbe.ParametroGrafo> m_Parametros = new();
 
         public int OnEnableVeces;
+        public int OnDisableVeces;
 
-        public override void OnEnable() => OnEnableVeces++;
+        // Registro runtime de parámetros (.152): se construye en
+        // OnEnable desde la lista serializada y se borra en
+        // OnDisable, como el grafo que consulta la herramienta
+        // blink. Sin ciclo de domain reload quedaba el de Edit.
+        public readonly Dictionary<string, Vector3> RegistroRuntime = new();
+
+        public override void OnEnable()
+        {
+            OnEnableVeces++;
+            RegistroRuntime.Clear();
+            foreach (AbiertosProbe.ParametroGrafo p in m_Parametros)
+            {
+                if (p is AbiertosProbe.ParametroVector v)
+                    RegistroRuntime[v.m_Nombre] = v.m_Valor;
+                else
+                    RegistroRuntime[p.m_Nombre] = Vector3.zero;
+            }
+        }
+
+        public override void OnDisable()
+        {
+            OnDisableVeces++;
+            RegistroRuntime.Clear();
+        }
     }
 
     /// <summary>Sub-objeto SO sintético .146: su OnEnable lee los

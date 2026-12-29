@@ -215,6 +215,44 @@ fn asertar(v: &serde_json::Value) {
         1,
         "segunda resolución misma instancia: {v}"
     );
+    // .152 blink primer Play: ciclo SO de domain reload. Sin el
+    // ciclo los deltas eran 0 (único OnEnable en Edit) y el
+    // registro runtime no se reconstruía para Play.
+    assert_eq!(
+        conteo(v, "so_delta_ondisable_ciclo1"),
+        1,
+        "OnDisable SO en domain reload: {v}"
+    );
+    assert_eq!(
+        conteo(v, "so_registro_tras_disable"),
+        0,
+        "registro runtime borrado en OnDisable: {v}"
+    );
+    assert_eq!(
+        conteo(v, "so_delta_onenable_ciclo1"),
+        1,
+        "OnEnable SO tras domain reload: {v}"
+    );
+    assert_eq!(
+        conteo(v, "so_registro_tras_enable"),
+        2,
+        "registro runtime reconstruido en OnEnable: {v}"
+    );
+    assert_eq!(
+        conteo(v, "so_blink_tras_enable"),
+        1,
+        "blinkTarget (1,2,3) en el registro tras el ciclo: {v}"
+    );
+    assert_eq!(
+        conteo(v, "so_delta_onenable_ciclo2"),
+        2,
+        "segundo ciclo: un OnEnable más, sin duplicar: {v}"
+    );
+    assert_eq!(
+        conteo(v, "so_registro_tras_ciclo2"),
+        2,
+        "registro sin duplicar tras segundo ciclo: {v}"
+    );
 }
 
 #[test]

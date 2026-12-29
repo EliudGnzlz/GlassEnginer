@@ -8354,9 +8354,20 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         try
         {
+            // .152: ciclo SO del domain reload, como Unity al
+            // entrar/salir de Play: OnDisable de todos los SO
+            // compartidos antes de reiniciar estáticos y OnEnable
+            // después (antes de ganchos y de instanciar la escena,
+            // que es cuando el motor llama a este export). Sin esto
+            // un SO resuelto en Edit nunca recibía el OnEnable de
+            // Play (blink solo en el primer Play).
+            var soOff = UnityEngine.ScriptableObject.DeshabilitarCompartidosDomainReload(
+                m => Log(4, m));
             var r = GlassEngine.Core.Hosting.ResetEstaticosUsuario.Reiniciar(
                 _projectAssembly, typeof(RuntimeBridge).Assembly, Log);
-            Log(2, $"DomainReload: {_projectAssembly?.GetName().Name ?? "sin proyecto"}: {r.Tipos} tipos, {r.Campos} campos a inicializador, {r.Snapshots} snapshots de iniciales, {r.SuscriptoresLimpiados} suscriptores de fachada quitados, {r.Fallos} fallos.");
+            var soOn = UnityEngine.ScriptableObject.HabilitarCompartidosDomainReload(
+                m => Log(4, m));
+            Log(2, $"DomainReload: {_projectAssembly?.GetName().Name ?? "sin proyecto"}: {r.Tipos} tipos, {r.Campos} campos a inicializador, {r.Snapshots} snapshots de iniciales, {r.SuscriptoresLimpiados} suscriptores de fachada quitados, {r.Fallos} fallos; SO compartidos OnDisable {soOff.Llamados} ({soOff.Fallos} fallos), OnEnable {soOn.Llamados} ({soOn.Fallos} fallos).");
             return r.Campos;
         }
         catch (Exception ex)
@@ -9645,6 +9656,13 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["so_onenable_hijo"] = r.SoOnEnableHijo,
                     ["so_onenable_contenedor"] = r.SoOnEnableContenedor,
                     ["so_segunda_misma_instancia"] = r.SoSegundaMismaInstancia,
+                    ["so_registro_tras_disable"] = r.SoRegistroTrasDisable,
+                    ["so_registro_tras_enable"] = r.SoRegistroTrasEnable,
+                    ["so_blink_tras_enable"] = r.SoBlinkTrasEnable,
+                    ["so_delta_ondisable_ciclo1"] = r.SoDeltaOnDisableCiclo1,
+                    ["so_delta_onenable_ciclo1"] = r.SoDeltaOnEnableCiclo1,
+                    ["so_delta_onenable_ciclo2"] = r.SoDeltaOnEnableCiclo2,
+                    ["so_registro_tras_ciclo2"] = r.SoRegistroTrasCiclo2,
                 });
             return EscribirUtf8EnBufer(json, bufer, capacidad);
         }

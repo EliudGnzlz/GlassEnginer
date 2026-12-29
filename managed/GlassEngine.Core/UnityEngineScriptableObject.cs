@@ -297,6 +297,69 @@ namespace UnityEngine
             }
         }
 
+        // .152 (blink primer Play): ciclo de domain reload de los
+        // SO compartidos. Unity, al entrar/salir de Play con domain
+        // reload, llama OnDisable en todos los ScriptableObject
+        // cargados, recarga el dominio y vuelve a llamar OnEnable
+        // tras deserializar (docs ScriptableObject.OnEnable: también
+        // en domain reload para todos los cargados en memoria).
+        // Aquí el registro único sobrevive al domain reload simulado
+        // (ResetUserStatics), así que sin este ciclo un SO resuelto
+        // al cargar la escena en Edit recibía su único OnEnable en
+        // Edit y nunca el de Play: un grafo que registra sus
+        // parámetros runtime en OnEnable nacía sin registrar en el
+        // primer Play y solo quedaba caliente tras el primer acceso
+        // que lo inicializaba a mano (ERROR blink-target 1 vez en el
+        // primer Play, 0 después; .130/.146 no lo cerraron porque
+        // ninguno reproducía este ciclo). Mecanismo general de la
+        // fachada para todo SO del registro (guid, fileID), sin
+        // filtrar por tipo: OnDisable de todos antes de reiniciar
+        // los estáticos de usuario, OnEnable de todos después,
+        // antes de los ganchos de arranque y de instanciar la
+        // escena. Foto bajo cerrojo y llamadas fuera: un OnEnable
+        // que resuelve otro SO lo encola/vuelca por la vía normal y
+        // no entra en la foto (ya recibió su OnEnable al resolver).
+        // Excepción de un SO no aborta el barrido: se cuenta y se
+        // sigue, como el teardown de instancias. Los clones de
+        // Instantiate(SO) y los CreateInstance no están en el
+        // registro y quedan fuera, igual que un SO runtime de Unity
+        // no cargado como asset.
+        internal static (int Llamados, int Fallos) DeshabilitarCompartidosDomainReload(
+            Action<string> log)
+            => CicloCompartidosDomainReload(habilitar: false, log);
+
+        internal static (int Llamados, int Fallos) HabilitarCompartidosDomainReload(
+            Action<string> log)
+            => CicloCompartidosDomainReload(habilitar: true, log);
+
+        private static (int Llamados, int Fallos) CicloCompartidosDomainReload(
+            bool habilitar, Action<string> log)
+        {
+            List<ScriptableObject> foto;
+            lock (s_bloqueoCompartidos)
+            {
+                foto = new List<ScriptableObject>(s_compartidos.Values);
+            }
+            int fallos = 0;
+            foreach (ScriptableObject instancia in foto)
+            {
+                try
+                {
+                    if (habilitar)
+                        instancia.OnEnable();
+                    else
+                        instancia.OnDisable();
+                }
+                catch (Exception ex)
+                {
+                    fallos++;
+                    log($"DomainReload SO: {(habilitar ? "OnEnable" : "OnDisable")} de "
+                        + $"'{instancia.GetType().Name}' falló: {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+            return (foto.Count, fallos);
+        }
+
         /// <summary>
         /// Vacía el registro único (convergencia): al cambiar el proyecto
         /// (`dataPath`), las instancias del proyecto anterior no sirven.
