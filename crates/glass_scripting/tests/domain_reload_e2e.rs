@@ -135,6 +135,73 @@ fn e2e_domain_reload_contador_a_cero_y_handler_no_duplica() {
         "snapshot de iniciales aplicado (mecanismo real, el cctor no se re-invoca en .NET Core): {v}"
     );
 
+    // .149 clones profundos: mutar el interior de objetos anidados
+    // en Play no sobrevive al reset ni contamina el snapshot.
+    for (clave, esperado) in [
+        ("nodo_valor_despues", 3),
+        ("nodo_hijos_despues", 1),
+        ("nodos_valor_despues", 4),
+        ("mapa_valor_despues", 5),
+        ("arreglo_valor_despues", 6),
+        ("readonly_nodos_valor_despues", 7),
+        ("readonly_nodo_valor_despues", 8),
+        ("readonly_nodo_hijos_despues", 1),
+        ("compartido_valor_despues", 9),
+        ("compartidos_misma_instancia_despues", 1),
+        ("ciclico_valor_despues", 10),
+        ("ciclico_autorreferencia_despues", 1),
+    ] {
+        assert_eq!(
+            conteo(&v, clave),
+            esperado,
+            "clon profundo {clave}: {v}"
+        );
+    }
+
+    // Control positivo + formas borde de peces .149 (structs
+    // anidados, readonly struct/cíclico/compartido, LinkedList,
+    // matriz, caja object) y segundo reset tras Play 2.
+    for (clave, esperado) in [
+        ("nodo_valor_antes", 99),
+        ("nodo_hijos_antes", 2),
+        ("exterior_valores_antes", 2),
+        ("nodo_hijo_primero_despues", 1),
+        ("readonly_nodo_hijo_primero_despues", 2),
+        ("exterior_valor_despues", 11),
+        ("exterior_valores_despues", 1),
+        ("exterior_valor_primero_despues", 1),
+        ("readonly_exterior_valores_despues", 1),
+        ("readonly_ciclico_valor_despues", 13),
+        ("readonly_ciclico_autorreferencia_despues", 1),
+        ("compartido_readonly_misma_instancia_despues", 1),
+        ("compartido_readonly_valor_despues", 14),
+        ("enlazada_count_despues", 1),
+        ("enlazada_valor_despues", 15),
+        ("readonly_enlazada_count_despues", 1),
+        ("readonly_enlazada_primero_despues", 16),
+        ("matriz_valor_despues", 17),
+        ("caja_valores_despues", 1),
+        ("caja_valor_primero_despues", 3),
+        ("nodo_valor_tras_play2_reset", 3),
+        ("exterior_valores_tras_play2_reset", 1),
+        ("readonly_ciclico_tras_play2_reset", 13),
+        ("fallos_segundo_reset", 0),
+        ("readonly_tupla_valor_despues", 19),
+        ("readonly_coleccion_valor_despues", 20),
+        ("clonable_valor_despues", 21),
+        ("comparador_usos_despues", 0),
+        ("comparador_misma_instancia_despues", 1),
+        ("mapa_comparador_valor_despues", 22),
+        ("readonly_par_a_valor_despues", 23),
+        ("readonly_par_identidad_despues", 1),
+    ] {
+        assert_eq!(
+            conteo(&v, clave),
+            esperado,
+            "clon profundo borde {clave}: {v}"
+        );
+    }
+
     // Play 2: el mismo Awake no duplica el handler.
     assert_eq!(
         conteo(&v, "handlers_escena_play2"),

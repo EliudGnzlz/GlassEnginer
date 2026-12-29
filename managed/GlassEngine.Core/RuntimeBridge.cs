@@ -52,6 +52,10 @@ public static class RuntimeBridge
     private static PlayAudio2DOnBusDelegate? _playAudio2DOnBus;
     private static PlayAudio3DOnBusDelegate? _playAudio3DOnBus;
     private static AudioClipInfoDelegate? _audioClipInfo;
+    private static PlayAudio2DOnBusFiltrosDelegate? _playAudio2DOnBusFiltros;
+    private static PlayAudio3DOnBusFiltrosDelegate? _playAudio3DOnBusFiltros;
+    private static SetSourceFiltersDelegate? _setSourceFilters;
+    private static SetListenerFiltersDelegate? _setListenerFilters;
 
     private static PlayParticlesDelegate? _playParticles;
     private static StopParticlesDelegate? _stopParticles;
@@ -365,6 +369,11 @@ public static class RuntimeBridge
         public IntPtr Resume;
         // Añadido AL FINAL (fachada F2): metadatos de un clip cargado.
         public IntPtr ClipInfo;
+        // Añadidos AL FINAL (.150): play con filtros y ajuste en caliente.
+        public IntPtr Play2DOnBusFiltros;
+        public IntPtr Play3DOnBusFiltros;
+        public IntPtr SetSourceFilters;
+        public IntPtr SetListenerFilters;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitAudioBridge")]
@@ -395,6 +404,15 @@ public static class RuntimeBridge
 
         if (callbacks->ClipInfo != IntPtr.Zero)
             _audioClipInfo = Marshal.GetDelegateForFunctionPointer<AudioClipInfoDelegate>(callbacks->ClipInfo);
+
+        if (callbacks->Play2DOnBusFiltros != IntPtr.Zero)
+            _playAudio2DOnBusFiltros = Marshal.GetDelegateForFunctionPointer<PlayAudio2DOnBusFiltrosDelegate>(callbacks->Play2DOnBusFiltros);
+        if (callbacks->Play3DOnBusFiltros != IntPtr.Zero)
+            _playAudio3DOnBusFiltros = Marshal.GetDelegateForFunctionPointer<PlayAudio3DOnBusFiltrosDelegate>(callbacks->Play3DOnBusFiltros);
+        if (callbacks->SetSourceFilters != IntPtr.Zero)
+            _setSourceFilters = Marshal.GetDelegateForFunctionPointer<SetSourceFiltersDelegate>(callbacks->SetSourceFilters);
+        if (callbacks->SetListenerFilters != IntPtr.Zero)
+            _setListenerFilters = Marshal.GetDelegateForFunctionPointer<SetListenerFiltersDelegate>(callbacks->SetListenerFilters);
 
         Log(2, "GlassEngine.Core AudioBridge inicializado exitosamente desde Rust.");
     }
@@ -506,6 +524,40 @@ public static class RuntimeBridge
         {
             Marshal.FreeCoTaskMem(utf8);
         }
+    }
+
+    /// <summary>
+    /// Reproduce en 3D con la cadena de filtros del GameObject ya
+    /// montada (.150). Sin puente de filtros (host anterior) cae a
+    /// la reproducción con bus de siempre: suena, sin filtrar.
+    /// </summary>
+    public static ulong PlayAudio3DOnBusFiltros(string clipName, string busName, Vector3 position, float volume, float pitch, bool looping, FiltrosFuenteFfi filtros)
+    {
+        if (_playAudio3DOnBusFiltros is null)
+            return PlayAudio3DOnBus(clipName, busName, position, volume, pitch, looping);
+        IntPtr utf8 = Marshal.StringToCoTaskMemUTF8(clipName);
+        IntPtr busUtf8 = Marshal.StringToCoTaskMemUTF8(busName);
+        try
+        {
+            return _playAudio3DOnBusFiltros(utf8, busUtf8, position.X, position.Y, position.Z, volume, pitch, looping, in filtros);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+            Marshal.FreeCoTaskMem(busUtf8);
+        }
+    }
+
+    /// <summary>Aplica en caliente los filtros a una fuente viva.</summary>
+    public static void SetSourceFilters(ulong handle, FiltrosFuenteFfi filtros)
+    {
+        _setSourceFilters?.Invoke(handle, in filtros);
+    }
+
+    /// <summary>Filtros del AudioListener: procesan todo lo que llega.</summary>
+    public static void SetListenerFilters(FiltrosFuenteFfi filtros)
+    {
+        _setListenerFilters?.Invoke(in filtros);
     }
 
     [UnmanagedCallersOnly(EntryPoint = "InitParticleBridge")]
@@ -4787,6 +4839,11 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         public IntPtr CanvasGroupGet;
         public IntPtr CanvasGroupSet;
         public IntPtr CursorSet;
+        // Filtros de audio serializados (.151, al final, mismo
+        // orden que en Rust).
+        public IntPtr AudioFiltersJson;
+        // activeSelf autorado (.153, al final, mismo orden que Rust).
+        public IntPtr GetEntityActive;
     }
 
     private delegate ulong SceneFindEntityByNameDelegate(IntPtr ptr, UIntPtr len);
@@ -4803,6 +4860,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private delegate int SceneCanvasGroupGetDelegate(ulong entityId, out float alpha, out int banderas);
     private delegate int SceneCanvasGroupSetDelegate(ulong entityId, float alpha, int banderas);
     private delegate void SceneCursorSetDelegate(int modo, int visible);
+    private delegate int SceneAudioFiltersJsonDelegate(ulong entityId, IntPtr buffer, UIntPtr cap);
+    private delegate int SceneGetEntityActiveDelegate(ulong entityId);
 
     private static SceneFindEntityByNameDelegate? _sceneFindEntityByName;
     private static SceneFindEntitiesByTagDelegate? _sceneFindEntitiesByTag;
@@ -4818,6 +4877,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private static SceneCanvasGroupGetDelegate? _sceneCanvasGroupGet;
     private static SceneCanvasGroupSetDelegate? _sceneCanvasGroupSet;
     private static SceneCursorSetDelegate? _sceneCursorSet;
+    private static SceneAudioFiltersJsonDelegate? _sceneAudioFiltersJson;
+    private static SceneGetEntityActiveDelegate? _sceneGetEntityActive;
 
     /// <summary>True cuando Rust conectó el puente de consultas.</summary>
     public static bool SceneQueryBridgeAvailable => _sceneFindEntityByName is not null;
@@ -4857,6 +4918,10 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             _sceneCanvasGroupSet = Marshal.GetDelegateForFunctionPointer<SceneCanvasGroupSetDelegate>(cb.CanvasGroupSet);
         if (cb.CursorSet != IntPtr.Zero)
             _sceneCursorSet = Marshal.GetDelegateForFunctionPointer<SceneCursorSetDelegate>(cb.CursorSet);
+        if (cb.AudioFiltersJson != IntPtr.Zero)
+            _sceneAudioFiltersJson = Marshal.GetDelegateForFunctionPointer<SceneAudioFiltersJsonDelegate>(cb.AudioFiltersJson);
+        if (cb.GetEntityActive != IntPtr.Zero)
+            _sceneGetEntityActive = Marshal.GetDelegateForFunctionPointer<SceneGetEntityActiveDelegate>(cb.GetEntityActive);
 
         Log(2, "GlassEngine.Core SceneQueryBridge inicializado exitosamente desde Rust.");
     }
@@ -4919,6 +4984,14 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         return ReadNativeString((buf, cap) => _sceneGetEntityTag(entityId, buf, cap));
     }
 
+    /// <summary>activeSelf autorado; null si no existe o no hay puente.</summary>
+    public static bool? GetEntityActive(ulong entityId)
+    {
+        if (_sceneGetEntityActive is null) return null;
+        int r = _sceneGetEntityActive(entityId);
+        return r < 0 ? null : r != 0;
+    }
+
     /// <summary>True si la entidad tiene RectTransform (objeto de UI).</summary>
     public static bool HasRectTransform(ulong entityId)
         => _sceneHasRectTransform is not null && _sceneHasRectTransform(entityId) != 0;
@@ -4947,6 +5020,14 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     /// <summary>Cursor.lockState/visible: la app aplica grab y visibilidad a la ventana.</summary>
     public static void CursorSet(int modo, bool visible)
         => _sceneCursorSet?.Invoke(modo, visible ? 1 : 0);
+
+    /// <summary>JSON de filtros de audio serializados de la entidad (.151); null sin filtros o sin puente.</summary>
+    public static string? AudioFiltersJson(ulong entityId)
+    {
+        if (_sceneAudioFiltersJson is null) return null;
+        string? json = ReadNativeString((buf, cap) => _sceneAudioFiltersJson(entityId, buf, cap));
+        return string.IsNullOrEmpty(json) ? null : json;
+    }
 
     /// <summary>Clases de script declaradas por la entidad (JSON del puente).</summary>
     public static string[] EntityScriptClasses(ulong entityId)
@@ -8283,13 +8364,40 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     /// y deudas en Hosting/ResetEstaticosUsuario.cs.
     /// </summary>
     [UnmanagedCallersOnly(EntryPoint = "ResetUserStatics")]
-    public static int ResetUserStatics()
+    public static int ResetUserStatics() => ResetUserStaticsNucleo();
+
+    // Nucleo llamable desde C# (la sonda .152 corre este mismo
+    // recorrido de produccion; el export UnmanagedCallersOnly no
+    // se puede llamar directo, CS8901).
+    internal static int ResetUserStaticsNucleo()
     {
         try
         {
-            var r = GlassEngine.Core.Hosting.ResetEstaticosUsuario.Reiniciar(
-                _projectAssembly, typeof(RuntimeBridge).Assembly, Log);
-            Log(2, $"DomainReload: {_projectAssembly?.GetName().Name ?? "sin proyecto"}: {r.Tipos} tipos, {r.Campos} campos a inicializador, {r.Snapshots} snapshots de iniciales, {r.SuscriptoresLimpiados} suscriptores de fachada quitados, {r.Fallos} fallos.");
+            // .152: ciclo SO del domain reload, como Unity al
+            // entrar/salir de Play: OnDisable de todos los SO
+            // compartidos antes de reiniciar estáticos y OnEnable
+            // después (antes de ganchos y de instanciar la escena,
+            // que es cuando el motor llama a este export). Sin esto
+            // un SO resuelto en Edit nunca recibía el OnEnable de
+            // Play (blink solo en el primer Play).
+            var soOff = UnityEngine.ScriptableObject.DeshabilitarCompartidosDomainReload(
+                m => Log(4, m));
+            GlassEngine.Core.Hosting.ResetEstaticosUsuario.Resultado r;
+            (int Llamados, int Fallos) soOn;
+            try
+            {
+                r = GlassEngine.Core.Hosting.ResetEstaticosUsuario.Reiniciar(
+                    _projectAssembly, typeof(RuntimeBridge).Assembly, Log);
+            }
+            finally
+            {
+                // Pez .152: si el reset lanza, los SO no quedan
+                // deshabilitados; la foto cerrada se habilita una
+                // sola vez igualmente.
+                soOn = UnityEngine.ScriptableObject.HabilitarCompartidosDomainReload(
+                    soOff.Foto, m => Log(4, m));
+            }
+            Log(2, $"DomainReload: {_projectAssembly?.GetName().Name ?? "sin proyecto"}: {r.Tipos} tipos, {r.Campos} campos a inicializador, {r.Snapshots} snapshots de iniciales, {r.SuscriptoresLimpiados} suscriptores de fachada quitados, {r.Fallos} fallos; SO compartidos OnDisable {soOff.Foto.Count} ({soOff.Fallos} fallos), OnEnable {soOn.Llamados} ({soOn.Fallos} fallos).");
             return r.Campos;
         }
         catch (Exception ex)
@@ -8313,7 +8421,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         try
         {
             Assembly fachada = typeof(RuntimeBridge).Assembly;
-            Type sonda = typeof(GlassEngine.Core.Scripts.SondaDomainReload);
+            Type sondaTipo = typeof(GlassEngine.Core.Scripts.SondaDomainReload);
             int HandlersEscena()
             {
                 FieldInfo? campo = typeof(UnityEngine.SceneManagement.SceneManager)
@@ -8328,7 +8436,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             GlassEngine.Core.Hosting.ResetEstaticosUsuario
                 .LimpiarSuscriptoresFachada(fachada, fachada, Log);
             GlassEngine.Core.Hosting.ResetEstaticosUsuario
-                .ReiniciarTipos(new[] { sonda }, Log);
+                .ReiniciarTipos(new[] { sondaTipo }, Log);
             int baseEscena = HandlersEscena();
 
             // Play 1: mutación + suscripciones tipo Awake.
@@ -8341,6 +8449,15 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             int listaAntes =
                 GlassEngine.Core.Scripts.SondaDomainReload.Lista?.Count ?? -1;
             int handlersPlay1 = HandlersEscena() - baseEscena;
+            // Control positivo .149: la mutación anidada ocurrió
+            // de verdad antes del reset (sin esto, un después
+            // correcto podría ser un Play que nunca mutó).
+            int nodoValorAntes =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodo.Valor;
+            int nodoHijosAntes =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodo.Hijos.Count;
+            int exteriorValoresAntes = GlassEngine.Core.Scripts
+                .SondaDomainReload.Exterior.Interior.Valores.Count;
 
             // Stop -> Play: el reset de producción (la sonda vive en
             // la fachada, así que la limpieza de suscriptores la
@@ -8349,7 +8466,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             int limpiados = GlassEngine.Core.Hosting.ResetEstaticosUsuario
                 .LimpiarSuscriptoresFachada(fachada, fachada, Log);
             var r = GlassEngine.Core.Hosting.ResetEstaticosUsuario
-                .ReiniciarTipos(new[] { sonda }, Log);
+                .ReiniciarTipos(new[] { sondaTipo }, Log);
             int contadorDespues = GlassEngine.Core.Scripts.SondaDomainReload.Contador;
             int inicializadorDespues =
                 GlassEngine.Core.Scripts.SondaDomainReload.ConInicializador;
@@ -8364,12 +8481,117 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             int eventoVacioDespues =
                 GlassEngine.Core.Scripts.SondaDomainReload.EventoPropioVacio ? 1 : 0;
             int handlersTrasReset = HandlersEscena() - baseEscena;
+            // .149: interiores anidados tras el reset, medidos antes
+            // de que Play 2 vuelva a mutarlos.
+            int nodoValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodo.Valor;
+            int nodoHijosDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodo.Hijos.Count;
+            int nodosValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodos[0].Valor;
+            int mapaValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Mapa["a"].Valor;
+            int arregloValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Arreglo[0].Valor;
+            int readonlyNodosValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.SoloLecturaNodos[0].Valor;
+            int readonlyNodoValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.SoloLecturaNodo.Valor;
+            int readonlyNodoHijosDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.SoloLecturaNodo.Hijos.Count;
+            int compartidoValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.CompartidoA.Valor;
+            int compartidosMismaInstancia = ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload.CompartidoA,
+                GlassEngine.Core.Scripts.SondaDomainReload.CompartidoB) ? 1 : 0;
+            int ciclicoValorDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Ciclico.Valor;
+            int ciclicoAutorreferencia = ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload.Ciclico,
+                GlassEngine.Core.Scripts.SondaDomainReload.Ciclico.Siguiente) ? 1 : 0;
+            int nodoHijoPrimeroDespues =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodo.Hijos[0];
+            int readonlyNodoHijoPrimeroDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaNodo.Hijos[0];
+            var sonda = GlassEngine.Core.Scripts.SondaDomainReload.Exterior;
+            int exteriorValorDespues = sonda.Valor;
+            int exteriorValoresDespues = sonda.Interior.Valores.Count;
+            int exteriorValorPrimeroDespues = sonda.Interior.Valores[0];
+            int readonlyExteriorValoresDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaExterior.Interior.Valores.Count;
+            int readonlyCiclicoValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaCiclico.Valor;
+            int readonlyCiclicoAutorreferencia = ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload.SoloLecturaCiclico,
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .SoloLecturaCiclico.Siguiente) ? 1 : 0;
+            int compartidoReadonlyMismaInstancia = ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .SoloLecturaCompartido,
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .CompartidoConReadonly) ? 1 : 0;
+            int compartidoReadonlyValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaCompartido.Valor;
+            int enlazadaCountDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.Enlazada.Count;
+            int enlazadaValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.Enlazada.First!.Value.Valor;
+            int readonlyEnlazadaCountDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaEnlazada.Count;
+            int readonlyEnlazadaPrimeroDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaEnlazada.First!.Value;
+            int matrizValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.Matriz[0, 0].Valor;
+            var caja = (GlassEngine.Core.Scripts.SondaDomainReload
+                .ExteriorSonda)GlassEngine.Core.Scripts
+                .SondaDomainReload.CajaStruct;
+            int cajaValoresDespues = caja.Interior.Valores.Count;
+            int cajaValorPrimeroDespues = caja.Interior.Valores[0];
+            int readonlyTuplaValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaTupla.Item1.Valor;
+            int readonlyColeccionValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaColeccion[0].Valor;
+            int clonableValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.Clonable.Valor;
+            int comparadorUsosDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.Comparador.Usos;
+            int comparadorMismaInstancia = ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload.Comparador,
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .MapaComparador.Comparer) ? 1 : 0;
+            int mapaComparadorValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.MapaComparador["CLAVE"].Valor;
+            int readonlyParAValorDespues = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaParA.Valor;
+            int readonlyParIdentidad = ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .SoloLecturaParA.Siguiente,
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .SoloLecturaParB) && ReferenceEquals(
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .SoloLecturaParB.Siguiente,
+                GlassEngine.Core.Scripts.SondaDomainReload
+                    .SoloLecturaParA) ? 1 : 0;
 
             // Play 2: mismo Awake; el handler debe existir una vez.
             GlassEngine.Core.Scripts.SondaDomainReload.SimularPlay();
             int llamadasPlay2 =
                 GlassEngine.Core.Scripts.SondaDomainReload.DispararPropio();
             int handlersPlay2 = HandlersEscena() - baseEscena;
+
+            // Segundo reset tras Play 2: si el grafo restaurado
+            // compartiera interior con el snapshot, Play 2 lo
+            // habría contaminado y este reset no volvería al
+            // inicial.
+            var r2 = GlassEngine.Core.Hosting.ResetEstaticosUsuario
+                .ReiniciarTipos(new[] { sondaTipo }, Log);
+            int nodoValorTrasPlay2 =
+                GlassEngine.Core.Scripts.SondaDomainReload.Nodo.Valor;
+            int exteriorValoresTrasPlay2 = GlassEngine.Core.Scripts
+                .SondaDomainReload.Exterior.Interior.Valores.Count;
+            int readonlyCiclicoTrasPlay2 = GlassEngine.Core.Scripts
+                .SondaDomainReload.SoloLecturaCiclico.Valor;
+            int fallosSegundoReset = r2.Fallos;
 
             string json = System.Text.Json.JsonSerializer.Serialize(
                 new System.Collections.Generic.Dictionary<string, object?>
@@ -8390,6 +8612,50 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["handlers_escena_tras_reset"] = handlersTrasReset,
                     ["handlers_escena_play2"] = handlersPlay2,
                     ["suscriptores_limpiados"] = limpiados,
+                    ["nodo_valor_despues"] = nodoValorDespues,
+                    ["nodo_hijos_despues"] = nodoHijosDespues,
+                    ["nodos_valor_despues"] = nodosValorDespues,
+                    ["mapa_valor_despues"] = mapaValorDespues,
+                    ["arreglo_valor_despues"] = arregloValorDespues,
+                    ["readonly_nodos_valor_despues"] = readonlyNodosValorDespues,
+                    ["readonly_nodo_valor_despues"] = readonlyNodoValorDespues,
+                    ["readonly_nodo_hijos_despues"] = readonlyNodoHijosDespues,
+                    ["compartido_valor_despues"] = compartidoValorDespues,
+                    ["compartidos_misma_instancia_despues"] = compartidosMismaInstancia,
+                    ["ciclico_valor_despues"] = ciclicoValorDespues,
+                    ["ciclico_autorreferencia_despues"] = ciclicoAutorreferencia,
+                    ["nodo_valor_antes"] = nodoValorAntes,
+                    ["nodo_hijos_antes"] = nodoHijosAntes,
+                    ["exterior_valores_antes"] = exteriorValoresAntes,
+                    ["nodo_hijo_primero_despues"] = nodoHijoPrimeroDespues,
+                    ["readonly_nodo_hijo_primero_despues"] = readonlyNodoHijoPrimeroDespues,
+                    ["exterior_valor_despues"] = exteriorValorDespues,
+                    ["exterior_valores_despues"] = exteriorValoresDespues,
+                    ["exterior_valor_primero_despues"] = exteriorValorPrimeroDespues,
+                    ["readonly_exterior_valores_despues"] = readonlyExteriorValoresDespues,
+                    ["readonly_ciclico_valor_despues"] = readonlyCiclicoValorDespues,
+                    ["readonly_ciclico_autorreferencia_despues"] = readonlyCiclicoAutorreferencia,
+                    ["compartido_readonly_misma_instancia_despues"] = compartidoReadonlyMismaInstancia,
+                    ["compartido_readonly_valor_despues"] = compartidoReadonlyValorDespues,
+                    ["enlazada_count_despues"] = enlazadaCountDespues,
+                    ["enlazada_valor_despues"] = enlazadaValorDespues,
+                    ["readonly_enlazada_count_despues"] = readonlyEnlazadaCountDespues,
+                    ["readonly_enlazada_primero_despues"] = readonlyEnlazadaPrimeroDespues,
+                    ["matriz_valor_despues"] = matrizValorDespues,
+                    ["caja_valores_despues"] = cajaValoresDespues,
+                    ["caja_valor_primero_despues"] = cajaValorPrimeroDespues,
+                    ["readonly_tupla_valor_despues"] = readonlyTuplaValorDespues,
+                    ["readonly_coleccion_valor_despues"] = readonlyColeccionValorDespues,
+                    ["clonable_valor_despues"] = clonableValorDespues,
+                    ["comparador_usos_despues"] = comparadorUsosDespues,
+                    ["comparador_misma_instancia_despues"] = comparadorMismaInstancia,
+                    ["mapa_comparador_valor_despues"] = mapaComparadorValorDespues,
+                    ["readonly_par_a_valor_despues"] = readonlyParAValorDespues,
+                    ["readonly_par_identidad_despues"] = readonlyParIdentidad,
+                    ["nodo_valor_tras_play2_reset"] = nodoValorTrasPlay2,
+                    ["exterior_valores_tras_play2_reset"] = exteriorValoresTrasPlay2,
+                    ["readonly_ciclico_tras_play2_reset"] = readonlyCiclicoTrasPlay2,
+                    ["fallos_segundo_reset"] = fallosSegundoReset,
                     ["campos"] = r.Campos,
                     ["snapshots"] = r.Snapshots,
                     ["fallos"] = r.Fallos,
@@ -9416,10 +9682,23 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["hud_contents"] = r.HudContents,
                     ["hud_foraneo"] = r.HudForaneo,
                     ["awake_vio_contents"] = r.AwakeVioContents,
+                    ["lote_awake_tras_primera"] = r.LoteAwakeTrasPrimera,
+                    ["lote_segunda_codigo"] = r.LoteSegundaCodigo,
+                    ["lote_awake_vio_contents"] = r.LoteAwakeVioContents,
                     ["so_parametros_vistos"] = r.SoParametrosVistos,
                     ["so_onenable_hijo"] = r.SoOnEnableHijo,
                     ["so_onenable_contenedor"] = r.SoOnEnableContenedor,
                     ["so_segunda_misma_instancia"] = r.SoSegundaMismaInstancia,
+                    ["so_registro_tras_disable"] = r.SoRegistroTrasDisable,
+                    ["so_registro_tras_enable"] = r.SoRegistroTrasEnable,
+                    ["so_blink_tras_enable"] = r.SoBlinkTrasEnable,
+                    ["so_delta_ondisable_ciclo1"] = r.SoDeltaOnDisableCiclo1,
+                    ["so_delta_onenable_ciclo1"] = r.SoDeltaOnEnableCiclo1,
+                    ["so_delta_onenable_ciclo2"] = r.SoDeltaOnEnableCiclo2,
+                    ["so_registro_tras_ciclo2"] = r.SoRegistroTrasCiclo2,
+                    ["so_reentrante_delta_ondisable"] = r.SoReentranteDeltaOnDisable,
+                    ["so_reentrante_delta_onenable"] = r.SoReentranteDeltaOnEnable,
+                    ["so_secuencia_ciclo"] = r.SoSecuenciaCiclo,
                 });
             return EscribirUtf8EnBufer(json, bufer, capacidad);
         }

@@ -297,6 +297,98 @@ namespace UnityEngine
             }
         }
 
+        // .152 (blink primer Play): ciclo de domain reload de los
+        // SO compartidos. Unity, al entrar/salir de Play con domain
+        // reload, llama OnDisable en todos los ScriptableObject
+        // cargados, recarga el dominio y vuelve a llamar OnEnable
+        // tras deserializar (docs ScriptableObject.OnEnable: también
+        // en domain reload para todos los cargados en memoria).
+        // Aquí el registro único sobrevive al domain reload simulado
+        // (ResetUserStatics), así que sin este ciclo un SO resuelto
+        // al cargar la escena en Edit recibía su único OnEnable en
+        // Edit y nunca el de Play: un grafo que registra sus
+        // parámetros runtime en OnEnable nacía sin registrar en el
+        // primer Play y solo quedaba caliente tras el primer acceso
+        // que lo inicializaba a mano (ERROR blink-target 1 vez en el
+        // primer Play, 0 después; .130/.146 no lo cerraron porque
+        // ninguno reproducía este ciclo). Mecanismo general de la
+        // fachada para todo SO del registro (guid, fileID), sin
+        // filtrar por tipo: OnDisable de todos antes de reiniciar
+        // los estáticos de usuario, OnEnable de todos después,
+        // antes de los ganchos de arranque y de instanciar la
+        // escena. Foto bajo cerrojo y llamadas fuera: un OnEnable
+        // que resuelve otro SO lo encola/vuelca por la vía normal y
+        // no entra en la foto (ya recibió su OnEnable al resolver).
+        // Excepción de un SO no aborta el barrido: se cuenta y se
+        // sigue, como el teardown de instancias. Los clones de
+        // Instantiate(SO) y los CreateInstance no están en el
+        // registro y quedan fuera, igual que un SO runtime de Unity
+        // no cargado como asset.
+        // Conjunto cerrado del ciclo (pez .152): la foto se toma
+        // una vez al deshabilitar y es la misma que se habilita.
+        // Un SO que un OnDisable resuelve/registra entra en el
+        // conjunto, recibe su OnDisable antes del reset y un solo
+        // OnEnable después (el resolutor ya le llamó OnEnable al
+        // crearlo: sin cerrar el conjunto recibía otro sin
+        // OnDisable intermedio). Un SO resuelto durante la fase
+        // OnEnable no entra en la foto: ya recibió su OnEnable al
+        // resolver y no se le llama dos veces.
+        internal static (List<ScriptableObject> Foto, int Fallos)
+            DeshabilitarCompartidosDomainReload(Action<string> log)
+        {
+            var foto = new List<ScriptableObject>();
+            var enFoto = new HashSet<ScriptableObject>(
+                ReferenceEqualityComparer.Instance);
+            int fallos = 0;
+            while (true)
+            {
+                List<ScriptableObject> nuevos;
+                lock (s_bloqueoCompartidos)
+                {
+                    nuevos = new List<ScriptableObject>();
+                    foreach (ScriptableObject instancia in s_compartidos.Values)
+                    {
+                        if (enFoto.Add(instancia))
+                            nuevos.Add(instancia);
+                    }
+                }
+                if (nuevos.Count == 0)
+                    break;
+                foto.AddRange(nuevos);
+                foreach (ScriptableObject instancia in nuevos)
+                    fallos += LlamarCiclo(instancia, habilitar: false, log);
+            }
+            return (foto, fallos);
+        }
+
+        internal static (int Llamados, int Fallos) HabilitarCompartidosDomainReload(
+            List<ScriptableObject> foto, Action<string> log)
+        {
+            int fallos = 0;
+            foreach (ScriptableObject instancia in foto)
+                fallos += LlamarCiclo(instancia, habilitar: true, log);
+            return (foto.Count, fallos);
+        }
+
+        private static int LlamarCiclo(
+            ScriptableObject instancia, bool habilitar, Action<string> log)
+        {
+            try
+            {
+                if (habilitar)
+                    instancia.OnEnable();
+                else
+                    instancia.OnDisable();
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                log($"DomainReload SO: {(habilitar ? "OnEnable" : "OnDisable")} de "
+                    + $"'{instancia.GetType().Name}' falló: {ex.GetType().Name}: {ex.Message}");
+                return 1;
+            }
+        }
+
         /// <summary>
         /// Vacía el registro único (convergencia): al cambiar el proyecto
         /// (`dataPath`), las instancias del proyecto anterior no sirven.

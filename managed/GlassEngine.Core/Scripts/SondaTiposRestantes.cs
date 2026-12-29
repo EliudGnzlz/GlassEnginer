@@ -115,6 +115,30 @@ namespace GlassEngine.Core.Scripts
                 hinge.motor.targetVelocity == 90f,
                 $"fuentes={pc.sourceCount} motor={hinge.motor.targetVelocity}");
 
+            // Filtros de audio reales (.150): defectos y acotado de
+            // Unity, eco nuevo y preset Off sin procesar. Los
+            // valores se miden, no se escriben.
+            var high = gameObject.AddComponent<AudioHighPassFilter>();
+            var dist = gameObject.AddComponent<AudioDistortionFilter>();
+            var echo = gameObject.AddComponent<AudioEchoFilter>();
+            var reverb = gameObject.AddComponent<AudioReverbFilter>();
+            filtro.cutoffFrequency = 1f;
+            filtro.lowpassResonanceQ = 99f;
+            dist.distortionLevel = 2f;
+            echo.delay = 1f;
+            echo.decayRatio = -1f;
+            echo.dryMix = 2f;
+            echo.wetMix = 0.25f;
+            Resultado("FiltrosAudio150",
+                filtro.cutoffFrequency == 10f && filtro.lowpassResonanceQ == 10f
+                && high.cutoffFrequency == 5000f && high.highpassResonanceQ == 1f
+                && dist.distortionLevel == 1f
+                && echo.delay == 10f && echo.decayRatio == 0f
+                && echo.dryMix == 1f && echo.wetMix == 0.25f
+                && reverb.decayTime == 1.49f && reverb.room == -1000f
+                && reverb.reverbPreset == AudioReverbPreset.Generic,
+                $"low={filtro.cutoffFrequency}/{filtro.lowpassResonanceQ} high={high.cutoffFrequency} dist={dist.distortionLevel} echo={echo.delay}/{echo.decayRatio} reverb={reverb.decayTime}/{reverb.room}");
+
             Debug.Log($"[SONDA-P3] GLOBAL {(_globalOk ? "OK" : "FALLO")}");
         }
     }

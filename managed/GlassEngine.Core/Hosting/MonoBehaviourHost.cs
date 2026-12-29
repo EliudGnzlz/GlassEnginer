@@ -65,6 +65,20 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
     // estado vivo fijado antes del Awake diferido.
     private bool _sobreAplicado;
 
+    // Profundidad de aplicación de sobres en curso (.153): mientras
+    // se deserializa un lote, ningún Awake de usuario corre. La
+    // activación que trae el propio sobre (raíz de prefab-asset
+    // escondida que la reconciliación reactiva, carga jugando,
+    // [ExecuteAlways]) despertaba al host a mitad de la primera
+    // pasada; la segunda pasada del lote llegaba con estado Awake
+    // y se rechazaba con -3, dejando null para siempre la
+    // referencia que aún no existía en la primera (HUD .151). En
+    // Unity el grafo serializado entero se deserializa antes del
+    // primer Awake: aquí el Awake queda diferido a la cola
+    // s_pending y corre en el BeginFrame siguiente a la
+    // aplicación, con el lote ya completo.
+    private static int s_profundidadAplicacion;
+
     internal MonoBehaviourHost(Type monoBehaviourType)
     {
         _type = monoBehaviourType;
@@ -356,6 +370,9 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             return -2;
         }
 
+        s_profundidadAplicacion++;
+        try
+        {
         if (!_sobreAplicado)
         {
             _sobreAplicado = true;
@@ -383,6 +400,11 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
             SerializedFields.ApplySoloReferenciasNulas(
                 Wrapped, fields.Value, WarnOnce);
         }
+        }
+        finally
+        {
+            s_profundidadAplicacion--;
+        }
         return 0;
     }
 
@@ -398,6 +420,18 @@ internal sealed class MonoBehaviourHost : GlassBehaviour
     /// </summary>
     internal void EnsureAwake()
     {
+        // Deserializando un sobre/lote: Awake diferido a BeginFrame
+        // (ver s_profundidadAplicacion). Sin esto la segunda pasada
+        // del lote se rechazaba con -3 y la referencia tardía
+        // quedaba null en Awake/Start.
+        if (s_profundidadAplicacion > 0)
+        {
+            // Garantizar el Awake diferido: si el host no esta en
+            // la cola de pendientes, entra ahora (peces .153).
+            if (State == HostState.Bound && !s_pending.Contains(this))
+                s_pending.Add(this);
+            return;
+        }
         if (State == HostState.Bound
             && Wrapped.gameObject.activeInHierarchy
             && (UnityEngine.Application.isPlaying || CicloVidaCodigo.EjecutaEnEdicion(Wrapped)))

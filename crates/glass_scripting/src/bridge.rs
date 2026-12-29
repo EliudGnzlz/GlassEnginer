@@ -1086,6 +1086,12 @@ pub trait SceneBridge: Send + Sync + 'static {
         None
     }
 
+    /// activeSelf autorado de una entidad; `None` si no existe
+    /// (.153: ancestro inactivo sin script invisible a la fachada).
+    fn get_entity_active(&self, _entity_id: u64) -> Option<bool> {
+        None
+    }
+
     /// El nombre de capa de una entidad (la escena guarda la capa
     /// como nombre, p. ej. "Default"; el índice 0-31 lo resuelve la
     /// fachada con su tabla LayerMask); `None` si no existe
@@ -1131,6 +1137,13 @@ pub trait SceneBridge: Send + Sync + 'static {
     /// valor en Play; el pintor compone el alfa desde este dato).
     fn set_canvas_group(&self, _entity_id: u64, _alpha: f32, _banderas: i32) -> bool {
         false
+    }
+
+    /// Filtros de audio serializados de la entidad como JSON
+    /// (`AudioFiltersData`, .151): la fachada los aplica al
+    /// materializar cada filtro importado. `None` sin filtros.
+    fn audio_filters_json(&self, _entity_id: u64) -> Option<String> {
+        None
     }
 
     /// Clases de script declaradas por la entidad: la fachada las usa
@@ -2710,6 +2723,15 @@ pub(crate) fn get_entity_tag(entity_id: u64) -> Option<String> {
     }
 }
 
+/// activeSelf autorado de una entidad de la escena viva.
+pub(crate) fn get_entity_active(entity_id: u64) -> Option<bool> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.get_entity_active(entity_id)
+    } else {
+        None
+    }
+}
+
 /// El nombre de capa de una entidad de la escena viva.
 pub(crate) fn get_entity_layer(entity_id: u64) -> Option<String> {
     if let Ok(cell) = get_bridge_cell().read() {
@@ -2951,6 +2973,15 @@ pub(crate) fn set_canvas_group(entity_id: u64, alpha: f32, banderas: i32) -> boo
         cell.set_canvas_group(entity_id, alpha, banderas)
     } else {
         false
+    }
+}
+
+/// JSON de filtros de audio serializados según el puente instalado.
+pub(crate) fn audio_filters_json(entity_id: u64) -> Option<String> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.audio_filters_json(entity_id)
+    } else {
+        None
     }
 }
 

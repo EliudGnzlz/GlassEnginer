@@ -15,8 +15,14 @@ fn test_procedural_wav_generation() {
     assert_eq!(&tone[8..12], b"WAVE");
 }
 
+/// El sistema global es único: los tests que lo registran se
+/// serializan o se pisan el registro entre sí (carrera medida en
+/// CI .150: el ajuste en caliente caía en el sistema del otro).
+static GLOBAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn test_audio_system_lifecycle_and_playback() {
+    let _guardia = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
     let _ = env_logger::builder().is_test(true).try_init();
 
     let audio = Arc::new(AudioSystem::new());
@@ -59,4 +65,73 @@ fn test_audio_system_lifecycle_and_playback() {
     audio.stop_all();
 
     thread::sleep(Duration::from_millis(30));
+}
+
+/// Sonda .150 por la ruta real (FFI -> manager -> cola -> backend):
+/// una fuente nace con los filtros de su GameObject, el ajuste en
+/// caliente los cambia y el espejo del manager lo mide.
+#[test]
+fn filtros_por_ffi_nacen_y_se_ajustan_en_caliente() {
+    let _guardia = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    use glass_audio::ffi::FiltrosFuenteFfi;
+    use glass_audio::{
+        glass_audio_play_3d_on_bus_filtros, glass_audio_set_source_filters, BusId,
+    };
+    let audio = Arc::new(AudioSystem::new());
+    register_global_audio_system(audio.clone());
+    let filtros = FiltrosFuenteFfi {
+        flags: 1 | 16,
+        low_cutoff: 800.0,
+        low_q: 2.0,
+        echo_delay_ms: 250.0,
+        echo_decay_ratio: 0.5,
+        echo_dry_mix: 1.0,
+        echo_wet_mix: 0.25,
+        ..Default::default()
+    };
+    let handle = unsafe {
+        let clip = std::ffi::CString::new("beep_440").unwrap();
+        let bus = std::ffi::CString::new("Sfx").unwrap();
+        glass_audio_play_3d_on_bus_filtros(
+            clip.as_ptr(),
+            bus.as_ptr(),
+            0.0,
+            0.0,
+            0.0,
+            0.5,
+            1.0,
+            true,
+            &filtros,
+        )
+    };
+    assert!(handle > 0);
+    let info = audio
+        .sources_snapshot()
+        .into_iter()
+        .find(|(h, _)| *h == handle)
+        .map(|(_, i)| i)
+        .expect("fuente registrada en el espejo");
+    assert_eq!(info.bus, BusId::Sfx);
+    assert_eq!(info.filtros.low_pass, Some((800.0, 2.0)));
+    assert_eq!(info.filtros.echo.map(|e| (e.delay_ms, e.decay_ratio, e.dry_mix, e.wet_mix)), Some((250.0, 0.5, 1.0, 0.25)));
+    assert_eq!(info.filtros.distortion, None);
+
+    // En caliente: fuera low-pass/eco, entra distorsión acotada.
+    let nuevos = FiltrosFuenteFfi {
+        flags: 4,
+        distortion_level: 2.0,
+        ..Default::default()
+    };
+    unsafe { glass_audio_set_source_filters(handle, &nuevos) };
+    thread::sleep(Duration::from_millis(50));
+    let info = audio
+        .sources_snapshot()
+        .into_iter()
+        .find(|(h, _)| *h == handle)
+        .map(|(_, i)| i)
+        .expect("fuente sigue viva tras el ajuste");
+    assert_eq!(info.filtros.low_pass, None);
+    assert_eq!(info.filtros.echo, None);
+    assert_eq!(info.filtros.distortion, Some(1.0), "acotado a rango Unity");
+    audio.stop(handle);
 }

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using GlassEngine.Core;
+using GlassEngine.Core.Interop;
 
 namespace UnityEngine
 {
@@ -389,32 +391,314 @@ namespace UnityEngine
         internal static Vector3 PosicionActual =>
             _activo != null ? _activo.transform.position : Vector3.zero;
 
-        protected virtual void OnEnable() => _activo = this;
+        protected virtual void OnEnable()
+        {
+            _activo = this;
+            // Los filtros de su GameObject procesan todo lo que
+            // llega al oyente, como en Unity (.150). Límite
+            // declarado del DSP: el delay del eco del listener
+            // queda en 500 ms (la pista principal no se recrea y
+            // kira fija el delay al crear el efecto); en la
+            // fuente el delay sí es exacto.
+            RuntimeBridge.SetListenerFilters(FiltrosAudio.Recoger(gameObject));
+        }
 
         protected virtual void OnDisable()
         {
-            if (_activo == this) _activo = null;
+            if (_activo == this)
+            {
+                _activo = null;
+                // Sin listener activo la cadena principal vuelve a
+                // neutro: ningún filtro queda colgado (peces .150).
+                RuntimeBridge.SetListenerFilters(new FiltrosFuenteFfi());
+            }
         }
     }
 
-    /// <summary>Filtro paso-alto de audio (respaldo local v1, sin aplicar).</summary>
+    /// <summary>
+    /// Recoge los filtros de audio del GameObject de una fuente y
+    /// los empuja al motor (.150). Mecanismo de Unity: los filtros
+    /// viven en el mismo GameObject que el AudioSource y procesan
+    /// su señal; un filtro desactivado no procesa. El cambio de
+    /// propiedad o de <c>enabled</c> durante Play se aplica en
+    /// caliente a la fuente viva.
+    /// </summary>
+    internal static class FiltrosAudio
+    {
+        internal static FiltrosFuenteFfi Recoger(GameObject? go)
+        {
+            var f = new FiltrosFuenteFfi();
+            if (go == null) return f;
+            var low = go.GetComponent<AudioLowPassFilter>();
+            if (low != null && low.enabled)
+            {
+                f.Flags |= 1;
+                f.LowCutoff = low.cutoffFrequency;
+                f.LowQ = low.lowpassResonanceQ;
+            }
+            var high = go.GetComponent<AudioHighPassFilter>();
+            if (high != null && high.enabled)
+            {
+                f.Flags |= 2;
+                f.HighCutoff = high.cutoffFrequency;
+                f.HighQ = high.highpassResonanceQ;
+            }
+            var dist = go.GetComponent<AudioDistortionFilter>();
+            if (dist != null && dist.enabled)
+            {
+                f.Flags |= 4;
+                f.DistortionLevel = dist.distortionLevel;
+            }
+            var reverb = go.GetComponent<AudioReverbFilter>();
+            if (reverb != null && reverb.enabled
+                && reverb.reverbPreset != AudioReverbPreset.Off)
+            {
+                f.Flags |= 8;
+                f.ReverbDecayTime = reverb.decayTime;
+                f.ReverbRoom = reverb.room;
+                f.ReverbLevel = reverb.reverbLevel;
+                f.ReverbDecayHfRatio = reverb.decayHFRatio;
+            }
+            var echo = go.GetComponent<AudioEchoFilter>();
+            if (echo != null && echo.enabled)
+            {
+                f.Flags |= 16;
+                f.EchoDelayMs = echo.delay;
+                f.EchoDecayRatio = echo.decayRatio;
+                f.EchoDryMix = echo.dryMix;
+                f.EchoWetMix = echo.wetMix;
+            }
+            return f;
+        }
+
+        /// <summary>
+        /// Empuja el estado actual a la fuente viva del mismo
+        /// GameObject, si suena; y si el GameObject lleva el
+        /// AudioListener, a la cadena del oyente (procesa todo).
+        /// </summary>
+        // Contador de supresión (.151): al aplicar valores
+        // serializados los setters no empujan estado a medias ni
+        // un filtro apagado encendido por defecto; se empuja una
+        // vez al final con el estado completo.
+        private static int _suprimirEmpuje;
+
+        internal static void Empujar(Component filtro)
+        {
+            if (_suprimirEmpuje > 0) return;
+            var go = filtro.gameObject;
+            if (go == null) return;
+            go.GetComponent<AudioSource>()?.AplicarFiltrosEnCaliente();
+            var listener = go.GetComponent<AudioListener>();
+            if (listener != null && listener.enabled)
+                RuntimeBridge.SetListenerFilters(Recoger(go));
+        }
+
+        internal static float Acotar(float v, float min, float max, float defecto)
+            => float.IsFinite(v) ? Math.Clamp(v, min, max) : defecto;
+
+        /// <summary>
+        /// Aplica los valores serializados importados (.151) al
+        /// filtro recién materializado desde la escena: en Unity el
+        /// componente ya viene con sus valores autorados. Los
+        /// setters acotan; el empuje a la fuente/listener vivos se
+        /// suprime durante la aplicación y se hace una vez al final
+        /// con el estado completo (un filtro apagado nunca procesa
+        /// encendido por defecto). Sin JSON (sin
+        /// puente o entidad sin filtros) quedan los defectos.
+        /// </summary>
+        internal static void AplicarSerializado(Component filtro, ulong entityId)
+        {
+            string? json = RuntimeBridge.AudioFiltersJson(entityId);
+            if (string.IsNullOrEmpty(json)) return;
+            _suprimirEmpuje++;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                var raiz = doc.RootElement;
+                switch (filtro)
+                {
+                    case AudioLowPassFilter low when raiz.TryGetProperty("low_pass", out var lp):
+                        low.cutoffFrequency = Num(lp, "cutoff_frequency", low.cutoffFrequency);
+                        low.lowpassResonanceQ = Num(lp, "resonance_q", low.lowpassResonanceQ);
+                        low.enabled = Bool(lp, "enabled", low.enabled);
+                        break;
+                    case AudioHighPassFilter high when raiz.TryGetProperty("high_pass", out var hp):
+                        high.cutoffFrequency = Num(hp, "cutoff_frequency", high.cutoffFrequency);
+                        high.highpassResonanceQ = Num(hp, "resonance_q", high.highpassResonanceQ);
+                        high.enabled = Bool(hp, "enabled", high.enabled);
+                        break;
+                    case AudioDistortionFilter dist when raiz.TryGetProperty("distortion", out var di):
+                        dist.distortionLevel = Num(di, "distortion_level", dist.distortionLevel);
+                        dist.enabled = Bool(di, "enabled", dist.enabled);
+                        break;
+                    case AudioEchoFilter echo when raiz.TryGetProperty("echo", out var ec):
+                        echo.delay = Num(ec, "delay", echo.delay);
+                        echo.decayRatio = Num(ec, "decay_ratio", echo.decayRatio);
+                        echo.dryMix = Num(ec, "dry_mix", echo.dryMix);
+                        echo.wetMix = Num(ec, "wet_mix", echo.wetMix);
+                        echo.enabled = Bool(ec, "enabled", echo.enabled);
+                        break;
+                    case AudioReverbFilter reverb when raiz.TryGetProperty("reverb", out var rv):
+                        // Preset primero (peces .151): si el setter
+                        // cargara el bundle del preset como Unity,
+                        // los valores serializados de abajo mandan,
+                        // igual que al deserializar en Unity.
+                        if (rv.TryGetProperty("reverb_preset", out var preset)
+                            && preset.TryGetInt32(out int presetValor)
+                            && presetValor >= 0 && presetValor <= 27)
+                            reverb.reverbPreset = (AudioReverbPreset)presetValor;
+                        reverb.dryLevel = Num(rv, "dry_level", reverb.dryLevel);
+                        reverb.room = Num(rv, "room", reverb.room);
+                        reverb.roomHF = Num(rv, "room_hf", reverb.roomHF);
+                        reverb.roomLF = Num(rv, "room_lf", reverb.roomLF);
+                        reverb.decayTime = Num(rv, "decay_time", reverb.decayTime);
+                        reverb.decayHFRatio = Num(rv, "decay_hf_ratio", reverb.decayHFRatio);
+                        reverb.reflectionsLevel = Num(rv, "reflections_level", reverb.reflectionsLevel);
+                        reverb.reflectionsDelay = Num(rv, "reflections_delay", reverb.reflectionsDelay);
+                        reverb.reverbLevel = Num(rv, "reverb_level", reverb.reverbLevel);
+                        reverb.reverbDelay = Num(rv, "reverb_delay", reverb.reverbDelay);
+                        reverb.hfReference = Num(rv, "hf_reference", reverb.hfReference);
+                        reverb.lfReference = Num(rv, "lf_reference", reverb.lfReference);
+                        reverb.density = Num(rv, "density", reverb.density);
+                        reverb.diffusion = Num(rv, "diffusion", reverb.diffusion);
+                        reverb.enabled = Bool(rv, "enabled", reverb.enabled);
+                        break;
+                }
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // JSON ilegible del puente: quedan los defectos de
+                // Unity, nunca un filtro a medias.
+            }
+            finally
+            {
+                _suprimirEmpuje--;
+            }
+            Empujar(filtro);
+        }
+
+        private static float Num(System.Text.Json.JsonElement obj, string clave, float defecto)
+            => obj.TryGetProperty(clave, out var v) && v.TryGetSingle(out float f) && float.IsFinite(f)
+                ? f : defecto;
+
+        private static bool Bool(System.Text.Json.JsonElement obj, string clave, bool defecto)
+            => obj.TryGetProperty(clave, out var v)
+                && (v.ValueKind == System.Text.Json.JsonValueKind.True
+                    || v.ValueKind == System.Text.Json.JsonValueKind.False)
+                ? v.GetBoolean() : defecto;
+    }
+
+    /// <summary>
+    /// Filtro paso-alto de audio: pasa los agudos de la fuente de su
+    /// GameObject y corta por debajo del cutoff, como en Unity.
+    /// Cutoff 10..22000 Hz (defecto 5000), Q 1..10 (defecto 1);
+    /// fuera de rango se acota, como hace Unity.
+    /// </summary>
     public class AudioHighPassFilter : Behaviour
     {
-        public float cutoffFrequency { get; set; } = 5000f;
-        public float highpassResonanceQ { get; set; } = 1f;
+        private float _cutoffFrequency = 5000f;
+        private float _highpassResonanceQ = 1f;
+
+        public float cutoffFrequency
+        {
+            get => _cutoffFrequency;
+            set { _cutoffFrequency = FiltrosAudio.Acotar(value, 10f, 22000f, 5000f); FiltrosAudio.Empujar(this); }
+        }
+
+        public float highpassResonanceQ
+        {
+            get => _highpassResonanceQ;
+            set { _highpassResonanceQ = FiltrosAudio.Acotar(value, 1f, 10f, 1f); FiltrosAudio.Empujar(this); }
+        }
+
+        internal override void OnEnabledChanged(bool value) => FiltrosAudio.Empujar(this);
     }
 
-    /// <summary>Filtro paso-bajo de audio (respaldo local v1, sin aplicar).</summary>
+    /// <summary>
+    /// Filtro paso-bajo de audio: pasa los graves de la fuente de su
+    /// GameObject y atenúa por encima del cutoff, como en Unity.
+    /// Cutoff 10..22000 Hz (defecto 5000), Q 1..10 (defecto 1).
+    /// </summary>
     public class AudioLowPassFilter : Behaviour
     {
-        public float cutoffFrequency { get; set; } = 5000f;
-        public float lowpassResonanceQ { get; set; } = 1f;
+        private float _cutoffFrequency = 5000f;
+        private float _lowpassResonanceQ = 1f;
+
+        public float cutoffFrequency
+        {
+            get => _cutoffFrequency;
+            set { _cutoffFrequency = FiltrosAudio.Acotar(value, 10f, 22000f, 5000f); FiltrosAudio.Empujar(this); }
+        }
+
+        public float lowpassResonanceQ
+        {
+            get => _lowpassResonanceQ;
+            set { _lowpassResonanceQ = FiltrosAudio.Acotar(value, 1f, 10f, 1f); FiltrosAudio.Empujar(this); }
+        }
+
+        internal override void OnEnabledChanged(bool value) => FiltrosAudio.Empujar(this);
     }
 
-    /// <summary>Filtro de distorsión de audio (respaldo local v1, sin aplicar).</summary>
+    /// <summary>
+    /// Filtro de distorsión de audio de la fuente de su GameObject.
+    /// distortionLevel 0..1 (defecto 0.5), como en Unity.
+    /// </summary>
     public class AudioDistortionFilter : Behaviour
     {
-        public float distortionLevel { get; set; } = 0.5f;
+        private float _distortionLevel = 0.5f;
+
+        public float distortionLevel
+        {
+            get => _distortionLevel;
+            set { _distortionLevel = FiltrosAudio.Acotar(value, 0f, 1f, 0.5f); FiltrosAudio.Empujar(this); }
+        }
+
+        internal override void OnEnabledChanged(bool value) => FiltrosAudio.Empujar(this);
+    }
+
+    /// <summary>
+    /// Filtro de eco de audio de la fuente de su GameObject: repite
+    /// el sonido tras <c>delay</c> ms atenuando según
+    /// <c>decayRatio</c>, como en Unity. Delay 10..5000 ms (defecto
+    /// 500), decayRatio 0..1 (defecto 0.5). El delay se fija al
+    /// nacer la voz: cambiarlo en caliente surte efecto en la
+    /// siguiente reproducción (límite declarado del DSP).
+    /// </summary>
+    public class AudioEchoFilter : Behaviour
+    {
+        private float _delay = 500f;
+        private float _decayRatio = 0.5f;
+
+        public float delay
+        {
+            get => _delay;
+            set { _delay = FiltrosAudio.Acotar(value, 10f, 5000f, 500f); FiltrosAudio.Empujar(this); }
+        }
+
+        public float decayRatio
+        {
+            get => _decayRatio;
+            set { _decayRatio = FiltrosAudio.Acotar(value, 0f, 1f, 0.5f); FiltrosAudio.Empujar(this); }
+        }
+
+        private float _dryMix = 1f;
+        private float _wetMix = 1f;
+
+        /// <summary>Volumen de la señal original (0..1, defecto 1).</summary>
+        public float dryMix
+        {
+            get => _dryMix;
+            set { _dryMix = FiltrosAudio.Acotar(value, 0f, 1f, 1f); FiltrosAudio.Empujar(this); }
+        }
+
+        /// <summary>Volumen de la señal con eco (0..1, defecto 1).</summary>
+        public float wetMix
+        {
+            get => _wetMix;
+            set { _wetMix = FiltrosAudio.Acotar(value, 0f, 1f, 1f); FiltrosAudio.Empujar(this); }
+        }
+
+        internal override void OnEnabledChanged(bool value) => FiltrosAudio.Empujar(this);
     }
 
     /// <summary>Preajustes de reverberación de Unity.</summary>
@@ -429,24 +713,61 @@ namespace UnityEngine
         Dizzy = 25, Psychotic = 26, User = 27,
     }
 
-    /// <summary>Filtro de reverberación (respaldo local v1, sin aplicar).</summary>
+    /// <summary>
+    /// Filtro de reverberación de la fuente de su GameObject. Los
+    /// mandos con equivalente en el DSP (decayTime, room,
+    /// reverbLevel, decayHFRatio) procesan de verdad; el resto se
+    /// guarda con sus defectos de Unity. Con preset Off no procesa,
+    /// como en Unity. Límite declarado: un preset distinto de
+    /// User/Off no carga el bundle EAX de Unity (sin tabla oficial
+    /// publicada); procesa con los parámetros guardados.
+    /// </summary>
     public class AudioReverbFilter : Behaviour
     {
-        public AudioReverbPreset reverbPreset { get; set; } = AudioReverbPreset.Generic;
+        private AudioReverbPreset _reverbPreset = AudioReverbPreset.Generic;
+        private float _decayTime = 1.49f;
+        private float _room = -1000f;
+        private float _reverbLevel = 200f;
+        private float _decayHFRatio = 0.83f;
+
+        public AudioReverbPreset reverbPreset
+        {
+            get => _reverbPreset;
+            set { _reverbPreset = value; FiltrosAudio.Empujar(this); }
+        }
+
         public float dryLevel { get; set; }
-        public float room { get; set; } = -1000f;
+        public float room
+        {
+            get => _room;
+            set { _room = FiltrosAudio.Acotar(value, -10000f, 0f, -1000f); FiltrosAudio.Empujar(this); }
+        }
         public float roomHF { get; set; } = -100f;
         public float roomLF { get; set; }
-        public float decayTime { get; set; } = 1.49f;
-        public float decayHFRatio { get; set; } = 0.83f;
+        public float decayTime
+        {
+            get => _decayTime;
+            set { _decayTime = FiltrosAudio.Acotar(value, 0.1f, 20f, 1.49f); FiltrosAudio.Empujar(this); }
+        }
+        public float decayHFRatio
+        {
+            get => _decayHFRatio;
+            set { _decayHFRatio = FiltrosAudio.Acotar(value, 0.1f, 2f, 0.83f); FiltrosAudio.Empujar(this); }
+        }
         public float reflectionsLevel { get; set; } = -2602f;
         public float reflectionsDelay { get; set; } = 0.007f;
-        public float reverbLevel { get; set; } = 200f;
+        public float reverbLevel
+        {
+            get => _reverbLevel;
+            set { _reverbLevel = FiltrosAudio.Acotar(value, -10000f, 2000f, 200f); FiltrosAudio.Empujar(this); }
+        }
         public float reverbDelay { get; set; } = 0.011f;
         public float hfReference { get; set; } = 5000f;
         public float lfReference { get; set; } = 250f;
         public float density { get; set; } = 100f;
         public float diffusion { get; set; } = 100f;
+
+        internal override void OnEnabledChanged(bool value) => FiltrosAudio.Empujar(this);
     }
 
     /// <summary>Motor de una articulación con bisagra.</summary>

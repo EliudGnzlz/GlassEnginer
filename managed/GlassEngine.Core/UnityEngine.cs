@@ -3799,6 +3799,14 @@ private int _layer;
     }
         public bool activeSelf { get; private set; } = true;
 
+        /// <summary>
+        /// Sincroniza activeSelf desde el dato autorado sin notificar
+        /// (.153): un ancestro inactivo sin script nunca recibía
+        /// sobre, su wrapper nacía activo y los hijos despertaban
+        /// en el primer BeginFrame bajo una raíz oculta.
+        /// </summary>
+        internal void SincronizarActivoDesdeEscena(bool activo) => activeSelf = activo;
+
         /// <summary>La escena del objeto: la activa (el motor ejecuta una).</summary>
         public SceneManagement.Scene scene => SceneManagement.SceneManager.GetActiveScene();
 
@@ -3964,9 +3972,18 @@ private int _layer;
         /// </summary>
         internal static GameObject MaterializarDeEscena(ulong entityId)
         {
+            // Solo al nacer el wrapper: re-sincronizar uno vivo
+            // pisaria el estado runtime con el autorado sin pasar
+            // por SetActive/OnEnable/OnDisable (peces .153).
+            bool nuevo = !_entityMap.ContainsKey(entityId);
             var go = GetOrCreateConNombreReal(entityId);
             string? tagReal = RuntimeBridge.GetEntityTag(entityId);
             if (tagReal is not null) go.tag = tagReal;
+            if (nuevo)
+            {
+                bool? activoReal = RuntimeBridge.GetEntityActive(entityId);
+                if (activoReal.HasValue) go.SincronizarActivoDesdeEscena(activoReal.Value);
+            }
             go.SincronizarLayerDesdeEscena();
             return go;
         }
@@ -4260,6 +4277,11 @@ private int _layer;
             comp.name = typeof(T).Name;
             comp.AnadidoPorCodigo = true;
             _components.Add(comp);
+            // Un filtro de audio añadido en caliente empuja su
+            // estado a la fuente/listener vivos (.150, peces).
+            if (comp is AudioLowPassFilter or AudioHighPassFilter
+                or AudioDistortionFilter or AudioReverbFilter or AudioEchoFilter)
+                FiltrosAudio.Empujar(comp);
             // Un MonoBehaviour añadido por código recibe Awake/OnEnable
             // en el acto si se juega y el objeto está activo (PS-7).
             if (comp is MonoBehaviour mb)
@@ -4423,6 +4445,13 @@ private int _layer;
                 nativo.gameObject = this;
                 nativo.name = type.Name;
                 AddComponentInternal(nativo);
+                // Filtro de audio importado (.151): nace con los
+                // valores serializados de la escena, como Unity
+                // entrega el componente; sin esto nacía con los
+                // defectos y el valor autorado se perdía.
+                if (nativo is AudioLowPassFilter or AudioHighPassFilter
+                    or AudioDistortionFilter or AudioReverbFilter or AudioEchoFilter)
+                    FiltrosAudio.AplicarSerializado(nativo, EntityId);
                 return nativo;
             }
             if ((type == typeof(CharacterController) || type == typeof(Collider))
@@ -5261,10 +5290,32 @@ private int _layer;
         private ulong Reproducir(string nombre, float escala, bool bucle)
         {
             float v = VolumenEfectivo(escala);
+            // Filtros del GameObject (.150): si hay alguno activo, la
+            // voz nace con su cadena montada, como en Unity.
+            var filtros = FiltrosAudio.Recoger(gameObject);
+            if (filtros.Flags != 0)
+            {
+                string bus = _outputAudioMixerGroup != null
+                    && !string.IsNullOrEmpty(_outputAudioMixerGroup.name)
+                    ? _outputAudioMixerGroup.name
+                    : "Sfx";
+                return RuntimeBridge.PlayAudio3DOnBusFiltros(nombre, bus,
+                    transform.position, v, pitch, bucle, filtros);
+            }
             if (_outputAudioMixerGroup != null && !string.IsNullOrEmpty(_outputAudioMixerGroup.name))
                 return RuntimeBridge.PlayAudio3DOnBus(nombre, _outputAudioMixerGroup.name,
                     transform.position, v, pitch, bucle);
             return RuntimeBridge.PlayAudio3D(nombre, transform.position, v, pitch, bucle);
+        }
+
+        /// <summary>
+        /// Aplica en caliente los filtros actuales del GameObject a
+        /// la voz viva (cambio de propiedad o de enabled en Play).
+        /// </summary>
+        internal void AplicarFiltrosEnCaliente()
+        {
+            if (_handle != 0)
+                RuntimeBridge.SetSourceFilters(_handle, FiltrosAudio.Recoger(gameObject));
         }
 
         public void Play()
