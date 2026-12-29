@@ -197,6 +197,23 @@ fn asertar(v: &serde_json::Value) {
     assert_eq!(conteo(v, "hud_contents"), 1, "m_Contents heredado: {v}");
     assert_eq!(conteo(v, "hud_foraneo"), 1, "SerializeField foraneo: {v}");
     assert_eq!(conteo(v, "awake_vio_contents"), 1, "Awake tras campos: {v}");
+    // .153 lote: activar en la primera pasada no despierta Awake;
+    // la segunda pasada rellena la referencia y Awake la ve.
+    assert_eq!(
+        conteo(v, "lote_awake_tras_primera"),
+        0,
+        "Awake no corre en primera pasada: {v}"
+    );
+    assert_eq!(
+        conteo(v, "lote_segunda_codigo"),
+        0,
+        "segunda pasada no rechazada -3: {v}"
+    );
+    assert_eq!(
+        conteo(v, "lote_awake_vio_contents"),
+        1,
+        "Awake ve referencia de segunda pasada: {v}"
+    );
     // .146 blink primer Play: OnEnable del sub-objeto SO tras
     // deserializar todo el asset (antes veía 0 parámetros).
     assert_eq!(

@@ -164,6 +164,11 @@ namespace GlassEngine.Core.Scripts
             public int HudContents;
             public int HudForaneo;
             public int AwakeVioContents;
+            // .153 lote: Awake no corre durante la primera pasada;
+            // la segunda rellena la referencia y Awake la ve.
+            public int LoteAwakeTrasPrimera;
+            public int LoteSegundaCodigo;
+            public int LoteAwakeVioContents;
             public int SoParametrosVistos;
             public int SoOnEnableHijo;
             public int SoOnEnableContenedor;
@@ -302,6 +307,34 @@ namespace GlassEngine.Core.Scripts
                 + contenido.EntityId + "}}}}";
             host.ApplyScriptData(System.Text.Encoding.UTF8.GetBytes(sobre));
             r.AwakeVioContents = ContadorAwake.AwakeVioContents;
+
+            // .153 lote real: primera pasada activa el objeto con
+            // la referencia aún sin resolver (hermano/prefab que
+            // nace después en el lote); la segunda pasada del lote
+            // la rellena. Si la activación despierta Awake en la
+            // primera pasada, la segunda se rechaza con -3 y el
+            // campo queda null en Awake (HUD .151). Unity
+            // deserializa el lote entero antes del primer Awake.
+            ContadorAwake.AwakeVioContents = -1;
+            var goLote = new GameObject("SondaLoteAwake");
+            var hostLote = new Hosting.MonoBehaviourHost(typeof(ContadorAwake))
+            {
+                EntityId = goLote.EntityId,
+            };
+            hostLote.Awake();
+            goLote.SetActive(false);
+            string sobreLote1 = "{\"v\":1,\"name\":\"SondaLoteAwake\",\"active\":true,"
+                + "\"fields\":{}}";
+            hostLote.ApplyScriptData(System.Text.Encoding.UTF8.GetBytes(sobreLote1));
+            r.LoteAwakeTrasPrimera = ContadorAwake.AwakeVioContents == -1 ? 0 : 1;
+            string sobreLote2 = "{\"v\":1,\"name\":\"SondaLoteAwake\",\"active\":true,"
+                + "\"fields\":{\"m_Contents\":{\"$ref\":{\"entity\":"
+                + contenido.EntityId + "}}}}";
+            r.LoteSegundaCodigo = hostLote.ApplyScriptData(
+                System.Text.Encoding.UTF8.GetBytes(sobreLote2));
+            hostLote.NotifyActiveChanged(true);
+            r.LoteAwakeVioContents = ContadorAwake.AwakeVioContents;
+            UnityEngine.Object.Destroy(goLote);
             UnityEngine.Object.Destroy(contenido);
             UnityEngine.Object.Destroy(goContador);
 
