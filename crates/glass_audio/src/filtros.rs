@@ -150,6 +150,13 @@ pub fn echo_mix_kira(e: EchoParams) -> f32 {
     if seco + humedo <= f32::EPSILON { 0.0 } else { humedo / (seco + humedo) }
 }
 
+/// Eco con dryMix=0 y wetMix=0: en Unity es silencio total. El
+/// mix de kira no puede silenciar (Mix(0) es seco), así que el
+/// backend baja el volumen de la pista de la fuente.
+pub fn echo_silencia(f: FiltrosFuente) -> bool {
+    matches!(f.acotados().echo, Some(e) if e.dry_mix <= 0.0 && e.wet_mix <= 0.0)
+}
+
 /// Segundos de cola que una fuente parada debe seguir viva para no
 /// cortar el eco/reverb al reciclarla (peces .150). Sin eco ni
 /// reverb no hay cola; con ellos, el decay del reverb o unas
@@ -158,7 +165,13 @@ pub fn cola_segundos(f: FiltrosFuente) -> f32 {
     let f = f.acotados();
     let mut cola = 0.0f32;
     if let Some(r) = f.reverb { cola = cola.max(r.decay_time); }
-    if let Some(e) = f.echo { cola = cola.max(e.delay_ms / 1000.0 * 4.0); }
+    if let Some(e) = f.echo {
+        // Repeticiones hasta -60 dB según el feedback real: con
+        // decayRatio alto la cola es larga (peces reauditoría).
+        let perdida_db = -echo_feedback_db(e.decay_ratio);
+        let repeticiones = if perdida_db > 0.0 { (60.0 / perdida_db).ceil() } else { 120.0 };
+        cola = cola.max(e.delay_ms / 1000.0 * repeticiones as f32);
+    }
     cola.min(10.0)
 }
 
@@ -226,7 +239,9 @@ mod tests {
         assert_eq!(echo_mix_kira(e(0.0, 1.0)), 1.0);
         assert_eq!(cola_segundos(FiltrosFuente::default()), 0.0);
         let con_eco = FiltrosFuente { echo: Some(EchoParams::default()), ..Default::default() };
-        assert_eq!(cola_segundos(con_eco), 2.0);
+        assert_eq!(cola_segundos(con_eco), 5.0, "decay 0.5: 10 ecos de 500ms hasta -60dB");
+        let eco_largo = FiltrosFuente { echo: Some(EchoParams { decay_ratio: 1.0, ..Default::default() }), ..Default::default() };
+        assert_eq!(cola_segundos(eco_largo), 10.0, "decay 1: cola acotada a 10s");
         let con_reverb = FiltrosFuente { reverb: Some(ReverbParams::default()), ..Default::default() };
         assert!((cola_segundos(con_reverb) - 1.49).abs() < 0.001);
     }

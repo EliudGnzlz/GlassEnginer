@@ -19,7 +19,7 @@ use kira::{
 };
 use crate::buses::{BusId, BusMixer};
 use crate::command::SoundHandle;
-use crate::filtros::{cola_segundos, distortion_a_kira, echo_feedback_db, echo_mix_kira, reverb_a_kira, FiltrosFuente};
+use crate::filtros::{cola_segundos, distortion_a_kira, echo_feedback_db, echo_mix_kira, echo_silencia, reverb_a_kira, FiltrosFuente};
 
 /// Parameters of a 3D playback request to a backend, grouped so
 /// `play_3d` does not take them loose (Clippy too_many_arguments).
@@ -195,7 +195,7 @@ struct SpatialSource {
 /// Fuente 2D viva: su subpista (bajo el bus) con la cadena de
 /// efectos del GameObject y el sonido.
 struct Fuente2d {
-    _track: TrackHandle,
+    track: TrackHandle,
     sound: StaticSoundHandle,
     cadena: CadenaEfectos,
     filtros: FiltrosFuente,
@@ -332,8 +332,13 @@ impl AudioBackend for KiraBackend {
                 Ok(sound_handle) => {
                     self.active_2d.insert(
                         handle,
-                        Fuente2d { _track: track, sound: sound_handle, cadena, filtros, parado_desde: None },
+                        Fuente2d { track, sound: sound_handle, cadena, filtros, parado_desde: None },
                     );
+                    if echo_silencia(filtros) {
+                        if let Some(f) = self.active_2d.get_mut(&handle) {
+                            f.track.set_volume(Decibels::SILENCE, Tween::default());
+                        }
+                    }
                     true
                 }
                 Err(e) => {
@@ -397,6 +402,11 @@ impl AudioBackend for KiraBackend {
                             filtros,
                             parado_desde: None,
                         });
+                        if echo_silencia(filtros) {
+                            if let Some(s) = self.active_3d.get_mut(&handle) {
+                                s.track.set_volume(Decibels::SILENCE, Tween::default());
+                            }
+                        }
                         true
                     }
                     Err(e) => {
@@ -480,13 +490,16 @@ impl AudioBackend for KiraBackend {
 
     fn set_source_filters(&mut self, handle: SoundHandle, filtros: FiltrosFuente) {
         let filtros = filtros.acotados();
+        let volumen = if echo_silencia(filtros) { Decibels::SILENCE } else { Decibels(0.0) };
         if let Some(fuente) = self.active_2d.get_mut(&handle) {
             fuente.filtros = filtros;
             fuente.cadena.aplicar(filtros);
+            fuente.track.set_volume(volumen, Tween::default());
         }
         if let Some(src) = self.active_3d.get_mut(&handle) {
             src.filtros = filtros;
             src.cadena.aplicar(filtros);
+            src.track.set_volume(volumen, Tween::default());
         }
     }
 
