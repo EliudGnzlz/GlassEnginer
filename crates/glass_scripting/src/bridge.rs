@@ -1086,6 +1086,12 @@ pub trait SceneBridge: Send + Sync + 'static {
         None
     }
 
+    /// activeSelf autorado de una entidad; `None` si no existe
+    /// (.153: ancestro inactivo sin script invisible a la fachada).
+    fn get_entity_active(&self, _entity_id: u64) -> Option<bool> {
+        None
+    }
+
     /// El nombre de capa de una entidad (la escena guarda la capa
     /// como nombre, p. ej. "Default"; el índice 0-31 lo resuelve la
     /// fachada con su tabla LayerMask); `None` si no existe
@@ -2712,6 +2718,15 @@ pub(crate) fn find_camera_entity(index: usize) -> Option<u64> {
 pub(crate) fn get_entity_tag(entity_id: u64) -> Option<String> {
     if let Ok(cell) = get_bridge_cell().read() {
         cell.get_entity_tag(entity_id)
+    } else {
+        None
+    }
+}
+
+/// activeSelf autorado de una entidad de la escena viva.
+pub(crate) fn get_entity_active(entity_id: u64) -> Option<bool> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.get_entity_active(entity_id)
     } else {
         None
     }

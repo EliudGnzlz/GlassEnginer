@@ -3799,6 +3799,14 @@ private int _layer;
     }
         public bool activeSelf { get; private set; } = true;
 
+        /// <summary>
+        /// Sincroniza activeSelf desde el dato autorado sin notificar
+        /// (.153): un ancestro inactivo sin script nunca recibía
+        /// sobre, su wrapper nacía activo y los hijos despertaban
+        /// en el primer BeginFrame bajo una raíz oculta.
+        /// </summary>
+        internal void SincronizarActivoDesdeEscena(bool activo) => activeSelf = activo;
+
         /// <summary>La escena del objeto: la activa (el motor ejecuta una).</summary>
         public SceneManagement.Scene scene => SceneManagement.SceneManager.GetActiveScene();
 
@@ -3967,6 +3975,8 @@ private int _layer;
             var go = GetOrCreateConNombreReal(entityId);
             string? tagReal = RuntimeBridge.GetEntityTag(entityId);
             if (tagReal is not null) go.tag = tagReal;
+            bool? activoReal = RuntimeBridge.GetEntityActive(entityId);
+            if (activoReal.HasValue) go.SincronizarActivoDesdeEscena(activoReal.Value);
             go.SincronizarLayerDesdeEscena();
             return go;
         }

@@ -4842,6 +4842,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         // Filtros de audio serializados (.151, al final, mismo
         // orden que en Rust).
         public IntPtr AudioFiltersJson;
+        // activeSelf autorado (.153, al final, mismo orden que Rust).
+        public IntPtr GetEntityActive;
     }
 
     private delegate ulong SceneFindEntityByNameDelegate(IntPtr ptr, UIntPtr len);
@@ -4859,6 +4861,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private delegate int SceneCanvasGroupSetDelegate(ulong entityId, float alpha, int banderas);
     private delegate void SceneCursorSetDelegate(int modo, int visible);
     private delegate int SceneAudioFiltersJsonDelegate(ulong entityId, IntPtr buffer, UIntPtr cap);
+    private delegate int SceneGetEntityActiveDelegate(ulong entityId);
 
     private static SceneFindEntityByNameDelegate? _sceneFindEntityByName;
     private static SceneFindEntitiesByTagDelegate? _sceneFindEntitiesByTag;
@@ -4875,6 +4878,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private static SceneCanvasGroupSetDelegate? _sceneCanvasGroupSet;
     private static SceneCursorSetDelegate? _sceneCursorSet;
     private static SceneAudioFiltersJsonDelegate? _sceneAudioFiltersJson;
+    private static SceneGetEntityActiveDelegate? _sceneGetEntityActive;
 
     /// <summary>True cuando Rust conectó el puente de consultas.</summary>
     public static bool SceneQueryBridgeAvailable => _sceneFindEntityByName is not null;
@@ -4916,6 +4920,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             _sceneCursorSet = Marshal.GetDelegateForFunctionPointer<SceneCursorSetDelegate>(cb.CursorSet);
         if (cb.AudioFiltersJson != IntPtr.Zero)
             _sceneAudioFiltersJson = Marshal.GetDelegateForFunctionPointer<SceneAudioFiltersJsonDelegate>(cb.AudioFiltersJson);
+        if (cb.GetEntityActive != IntPtr.Zero)
+            _sceneGetEntityActive = Marshal.GetDelegateForFunctionPointer<SceneGetEntityActiveDelegate>(cb.GetEntityActive);
 
         Log(2, "GlassEngine.Core SceneQueryBridge inicializado exitosamente desde Rust.");
     }
@@ -4976,6 +4982,14 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     {
         if (_sceneGetEntityTag is null) return null;
         return ReadNativeString((buf, cap) => _sceneGetEntityTag(entityId, buf, cap));
+    }
+
+    /// <summary>activeSelf autorado; null si no existe o no hay puente.</summary>
+    public static bool? GetEntityActive(ulong entityId)
+    {
+        if (_sceneGetEntityActive is null) return null;
+        int r = _sceneGetEntityActive(entityId);
+        return r < 0 ? null : r != 0;
     }
 
     /// <summary>True si la entidad tiene RectTransform (objeto de UI).</summary>

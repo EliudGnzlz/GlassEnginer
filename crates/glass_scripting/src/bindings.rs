@@ -3391,6 +3391,15 @@ pub unsafe extern "C" fn scene_get_entity_tag(
     }
 }
 
+/// activeSelf autorado: 1 activo, 0 inactivo, error si no existe.
+pub extern "C" fn scene_get_entity_active(entity_id: u64) -> i32 {
+    match crate::bridge::get_entity_active(entity_id) {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => BRIDGE_ERR_NOT_FOUND,
+    }
+}
+
 /// Nombre de capa de una entidad, con el patrón de búfer de la
 /// casa (frente núcleo: GameObject.layer; la escena guarda la capa
 /// como nombre y el índice lo resuelve la fachada).
@@ -3538,6 +3547,8 @@ pub struct SceneQueryCallbacks {
     // mismo orden que en C#): JSON de AudioFiltersData con el
     // patrón de búfer de la casa; vacío si la entidad no trae.
     pub audio_filters_json: unsafe extern "C" fn(u64, *mut c_char, usize) -> i32,
+    // activeSelf autorado (.153, al final, mismo orden que C#).
+    pub get_entity_active: extern "C" fn(u64) -> i32,
 }
 
 /// La tabla vive en estático: su dirección es válida todo el proceso.
@@ -3557,6 +3568,7 @@ pub static SCENE_QUERY_CALLBACKS: SceneQueryCallbacks = SceneQueryCallbacks {
     canvas_group_set: scene_canvas_group_set,
     cursor_set: scene_cursor_set,
     audio_filters_json: scene_audio_filters_json,
+    get_entity_active: scene_get_entity_active,
 };
 
 /// CanvasGroup serializado de la entidad para la fachada.

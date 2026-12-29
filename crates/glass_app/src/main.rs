@@ -1457,6 +1457,12 @@ impl SceneBridge for EngineSceneBridge {
         Some(ent.tag.clone())
     }
 
+    fn get_entity_active(&self, entity_id: u64) -> Option<bool> {
+        let state = self.scene_state.lock().ok()?;
+        let ent = state.get_entity(entity_id)?;
+        Some(ent.active)
+    }
+
     // --- Capa y orden entre hermanos (frente núcleo) ---
     // La escena ya guarda `layer` por entidad; aquí se expone al
     // scripting para GameObject.layer. El orden entre hermanos es
