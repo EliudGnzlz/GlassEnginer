@@ -176,6 +176,9 @@ namespace GlassEngine.Core.Scripts
             public int SoDeltaOnEnableCiclo1;
             public int SoDeltaOnEnableCiclo2;
             public int SoRegistroTrasCiclo2;
+            public int SoReentranteDeltaOnDisable;
+            public int SoReentranteDeltaOnEnable;
+            public int SoSecuenciaCiclo;
         }
 
         // Pasadas .152 ya corridas en este proceso (2 ciclos SO
@@ -356,13 +359,17 @@ namespace GlassEngine.Core.Scripts
                 // el lector Rust la llama dos veces en el proceso.
                 if (contenedor is not null)
                 {
+                    // Pez .152: por el recorrido real de producción
+                    // (export ResetUserStatics), no llamando al
+                    // ciclo a mano: si las llamadas en RuntimeBridge
+                    // faltan o se invierten, los deltas caen a 0.
                     int onEnableBase = contenedor.OnEnableVeces;
                     int onDisableBase = contenedor.OnDisableVeces;
-                    ScriptableObject.DeshabilitarCompartidosDomainReload(_ => { });
-                    r.SoRegistroTrasDisable = contenedor.RegistroRuntime.Count;
+                    int secuenciaBase = SondaSoContenedor.Secuencia.Count;
+                    RuntimeBridge.ResetUserStatics();
+                    r.SoRegistroTrasDisable = contenedor.RegistroAlDeshabilitar;
                     r.SoDeltaOnDisableCiclo1 =
                         contenedor.OnDisableVeces - onDisableBase;
-                    ScriptableObject.HabilitarCompartidosDomainReload(_ => { });
                     r.SoRegistroTrasEnable = contenedor.RegistroRuntime.Count;
                     r.SoDeltaOnEnableCiclo1 =
                         contenedor.OnEnableVeces - onEnableBase;
@@ -371,13 +378,30 @@ namespace GlassEngine.Core.Scripts
                             "blinkTarget", out Vector3 blinkSo)
                         && blinkSo.x == 1f && blinkSo.y == 2f && blinkSo.z == 3f
                             ? 1 : 0;
+                    // Reentrancia (pez .152): el OnDisable del
+                    // contenedor resuelve otro SO compartido; el
+                    // conjunto cerrado le da un OnDisable y un solo
+                    // OnEnable por ciclo, sin doble OnEnable.
+                    SondaSoReentrante? reentrante = SondaSoContenedor.Reentrante;
+                    int reOnBase = reentrante?.OnEnableVeces ?? -1;
+                    int reOffBase = reentrante?.OnDisableVeces ?? -1;
                     // Segundo ciclo (Stop → Play): exactamente un
                     // OnEnable más y registro sin duplicar.
-                    ScriptableObject.DeshabilitarCompartidosDomainReload(_ => { });
-                    ScriptableObject.HabilitarCompartidosDomainReload(_ => { });
+                    RuntimeBridge.ResetUserStatics();
                     r.SoDeltaOnEnableCiclo2 =
                         contenedor.OnEnableVeces - onEnableBase;
                     r.SoRegistroTrasCiclo2 = contenedor.RegistroRuntime.Count;
+                    r.SoReentranteDeltaOnDisable = reentrante is not null
+                        ? reentrante.OnDisableVeces - reOffBase : -1;
+                    r.SoReentranteDeltaOnEnable = reentrante is not null
+                        ? reentrante.OnEnableVeces - reOnBase : -1;
+                    var sec = SondaSoContenedor.Secuencia;
+                    r.SoSecuenciaCiclo =
+                        sec.Count - secuenciaBase == 4
+                        && sec[secuenciaBase] == "off"
+                        && sec[secuenciaBase + 1] == "on"
+                        && sec[secuenciaBase + 2] == "off"
+                        && sec[secuenciaBase + 3] == "on" ? 1 : 0;
                     s_ciclosSonda152++;
                 }
             }
@@ -403,9 +427,16 @@ namespace GlassEngine.Core.Scripts
         // blink. Sin ciclo de domain reload quedaba el de Edit.
         public readonly Dictionary<string, Vector3> RegistroRuntime = new();
 
+        // Orden medido del ciclo y SO resuelto desde OnDisable
+        // (reentrancia, pez .152).
+        public static readonly List<string> Secuencia = new();
+        public static SondaSoReentrante? Reentrante;
+        public int RegistroAlDeshabilitar = -1;
+
         public override void OnEnable()
         {
             OnEnableVeces++;
+            Secuencia.Add("on");
             RegistroRuntime.Clear();
             foreach (AbiertosProbe.ParametroGrafo p in m_Parametros)
             {
@@ -419,8 +450,31 @@ namespace GlassEngine.Core.Scripts
         public override void OnDisable()
         {
             OnDisableVeces++;
+            Secuencia.Add("off");
             RegistroRuntime.Clear();
+            RegistroAlDeshabilitar = RegistroRuntime.Count;
+            // Reentrancia: resolver otro SO compartido desde
+            // OnDisable. El conjunto cerrado del ciclo debe
+            // deshabilitarlo antes del reset y habilitarlo una
+            // sola vez después.
+            string json = "{\"objects\":[{\"fileID\":300,"
+                + "\"class\":\"GlassEngine.Core.Scripts.SondaSoReentrante\","
+                + "\"name\":\"SondaSoReentrante\",\"fields\":{}}]}";
+            using JsonDocument doc = JsonDocument.Parse(json);
+            Reentrante = ScriptableObject.ResolverDesdeJson(
+                "sonda152-reentrante", 300, doc.RootElement, null,
+                (_, _) => { }) as SondaSoReentrante;
         }
+    }
+
+    /// <summary>SO sintético .152 resuelto desde un OnDisable.</summary>
+    public sealed class SondaSoReentrante : ScriptableObject
+    {
+        public int OnEnableVeces;
+        public int OnDisableVeces;
+
+        public override void OnEnable() => OnEnableVeces++;
+        public override void OnDisable() => OnDisableVeces++;
     }
 
     /// <summary>Sub-objeto SO sintético .146: su OnEnable lee los

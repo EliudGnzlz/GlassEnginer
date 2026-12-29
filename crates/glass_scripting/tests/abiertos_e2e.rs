@@ -253,6 +253,21 @@ fn asertar(v: &serde_json::Value) {
         2,
         "registro sin duplicar tras segundo ciclo: {v}"
     );
+    assert_eq!(
+        conteo(v, "so_secuencia_ciclo"),
+        1,
+        "secuencia off/on/off/on por ResetUserStatics real: {v}"
+    );
+    assert_eq!(
+        conteo(v, "so_reentrante_delta_ondisable"),
+        1,
+        "SO resuelto en OnDisable recibe su OnDisable: {v}"
+    );
+    assert_eq!(
+        conteo(v, "so_reentrante_delta_onenable"),
+        1,
+        "SO reentrante un solo OnEnable por ciclo: {v}"
+    );
 }
 
 #[test]

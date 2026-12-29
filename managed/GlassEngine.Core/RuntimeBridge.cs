@@ -8363,11 +8363,22 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             // Play (blink solo en el primer Play).
             var soOff = UnityEngine.ScriptableObject.DeshabilitarCompartidosDomainReload(
                 m => Log(4, m));
-            var r = GlassEngine.Core.Hosting.ResetEstaticosUsuario.Reiniciar(
-                _projectAssembly, typeof(RuntimeBridge).Assembly, Log);
-            var soOn = UnityEngine.ScriptableObject.HabilitarCompartidosDomainReload(
-                m => Log(4, m));
-            Log(2, $"DomainReload: {_projectAssembly?.GetName().Name ?? "sin proyecto"}: {r.Tipos} tipos, {r.Campos} campos a inicializador, {r.Snapshots} snapshots de iniciales, {r.SuscriptoresLimpiados} suscriptores de fachada quitados, {r.Fallos} fallos; SO compartidos OnDisable {soOff.Llamados} ({soOff.Fallos} fallos), OnEnable {soOn.Llamados} ({soOn.Fallos} fallos).");
+            GlassEngine.Core.Hosting.ResetEstaticosUsuario.Resultado r;
+            (int Llamados, int Fallos) soOn;
+            try
+            {
+                r = GlassEngine.Core.Hosting.ResetEstaticosUsuario.Reiniciar(
+                    _projectAssembly, typeof(RuntimeBridge).Assembly, Log);
+            }
+            finally
+            {
+                // Pez .152: si el reset lanza, los SO no quedan
+                // deshabilitados; la foto cerrada se habilita una
+                // sola vez igualmente.
+                soOn = UnityEngine.ScriptableObject.HabilitarCompartidosDomainReload(
+                    soOff.Foto, m => Log(4, m));
+            }
+            Log(2, $"DomainReload: {_projectAssembly?.GetName().Name ?? "sin proyecto"}: {r.Tipos} tipos, {r.Campos} campos a inicializador, {r.Snapshots} snapshots de iniciales, {r.SuscriptoresLimpiados} suscriptores de fachada quitados, {r.Fallos} fallos; SO compartidos OnDisable {soOff.Foto.Count} ({soOff.Fallos} fallos), OnEnable {soOn.Llamados} ({soOn.Fallos} fallos).");
             return r.Campos;
         }
         catch (Exception ex)
@@ -9663,6 +9674,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
                     ["so_delta_onenable_ciclo1"] = r.SoDeltaOnEnableCiclo1,
                     ["so_delta_onenable_ciclo2"] = r.SoDeltaOnEnableCiclo2,
                     ["so_registro_tras_ciclo2"] = r.SoRegistroTrasCiclo2,
+                    ["so_reentrante_delta_ondisable"] = r.SoReentranteDeltaOnDisable,
+                    ["so_reentrante_delta_onenable"] = r.SoReentranteDeltaOnEnable,
+                    ["so_secuencia_ciclo"] = r.SoSecuenciaCiclo,
                 });
             return EscribirUtf8EnBufer(json, bufer, capacidad);
         }

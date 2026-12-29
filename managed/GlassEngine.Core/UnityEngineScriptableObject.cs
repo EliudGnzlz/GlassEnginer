@@ -324,40 +324,69 @@ namespace UnityEngine
         // Instantiate(SO) y los CreateInstance no están en el
         // registro y quedan fuera, igual que un SO runtime de Unity
         // no cargado como asset.
-        internal static (int Llamados, int Fallos) DeshabilitarCompartidosDomainReload(
-            Action<string> log)
-            => CicloCompartidosDomainReload(habilitar: false, log);
+        // Conjunto cerrado del ciclo (pez .152): la foto se toma
+        // una vez al deshabilitar y es la misma que se habilita.
+        // Un SO que un OnDisable resuelve/registra entra en el
+        // conjunto, recibe su OnDisable antes del reset y un solo
+        // OnEnable después (el resolutor ya le llamó OnEnable al
+        // crearlo: sin cerrar el conjunto recibía otro sin
+        // OnDisable intermedio). Un SO resuelto durante la fase
+        // OnEnable no entra en la foto: ya recibió su OnEnable al
+        // resolver y no se le llama dos veces.
+        internal static (List<ScriptableObject> Foto, int Fallos)
+            DeshabilitarCompartidosDomainReload(Action<string> log)
+        {
+            var foto = new List<ScriptableObject>();
+            var enFoto = new HashSet<ScriptableObject>(
+                ReferenceEqualityComparer.Instance);
+            int fallos = 0;
+            while (true)
+            {
+                List<ScriptableObject> nuevos;
+                lock (s_bloqueoCompartidos)
+                {
+                    nuevos = new List<ScriptableObject>();
+                    foreach (ScriptableObject instancia in s_compartidos.Values)
+                    {
+                        if (enFoto.Add(instancia))
+                            nuevos.Add(instancia);
+                    }
+                }
+                if (nuevos.Count == 0)
+                    break;
+                foto.AddRange(nuevos);
+                foreach (ScriptableObject instancia in nuevos)
+                    fallos += LlamarCiclo(instancia, habilitar: false, log);
+            }
+            return (foto, fallos);
+        }
 
         internal static (int Llamados, int Fallos) HabilitarCompartidosDomainReload(
-            Action<string> log)
-            => CicloCompartidosDomainReload(habilitar: true, log);
-
-        private static (int Llamados, int Fallos) CicloCompartidosDomainReload(
-            bool habilitar, Action<string> log)
+            List<ScriptableObject> foto, Action<string> log)
         {
-            List<ScriptableObject> foto;
-            lock (s_bloqueoCompartidos)
-            {
-                foto = new List<ScriptableObject>(s_compartidos.Values);
-            }
             int fallos = 0;
             foreach (ScriptableObject instancia in foto)
-            {
-                try
-                {
-                    if (habilitar)
-                        instancia.OnEnable();
-                    else
-                        instancia.OnDisable();
-                }
-                catch (Exception ex)
-                {
-                    fallos++;
-                    log($"DomainReload SO: {(habilitar ? "OnEnable" : "OnDisable")} de "
-                        + $"'{instancia.GetType().Name}' falló: {ex.GetType().Name}: {ex.Message}");
-                }
-            }
+                fallos += LlamarCiclo(instancia, habilitar: true, log);
             return (foto.Count, fallos);
+        }
+
+        private static int LlamarCiclo(
+            ScriptableObject instancia, bool habilitar, Action<string> log)
+        {
+            try
+            {
+                if (habilitar)
+                    instancia.OnEnable();
+                else
+                    instancia.OnDisable();
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                log($"DomainReload SO: {(habilitar ? "OnEnable" : "OnDisable")} de "
+                    + $"'{instancia.GetType().Name}' falló: {ex.GetType().Name}: {ex.Message}");
+                return 1;
+            }
         }
 
         /// <summary>
