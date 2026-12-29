@@ -8350,7 +8350,12 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     /// y deudas en Hosting/ResetEstaticosUsuario.cs.
     /// </summary>
     [UnmanagedCallersOnly(EntryPoint = "ResetUserStatics")]
-    public static int ResetUserStatics()
+    public static int ResetUserStatics() => ResetUserStaticsNucleo();
+
+    // Nucleo llamable desde C# (la sonda .152 corre este mismo
+    // recorrido de produccion; el export UnmanagedCallersOnly no
+    // se puede llamar directo, CS8901).
+    internal static int ResetUserStaticsNucleo()
     {
         try
         {

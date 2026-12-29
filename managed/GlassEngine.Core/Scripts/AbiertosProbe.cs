@@ -366,7 +366,7 @@ namespace GlassEngine.Core.Scripts
                     int onEnableBase = contenedor.OnEnableVeces;
                     int onDisableBase = contenedor.OnDisableVeces;
                     int secuenciaBase = SondaSoContenedor.Secuencia.Count;
-                    RuntimeBridge.ResetUserStatics();
+                    RuntimeBridge.ResetUserStaticsNucleo();
                     r.SoRegistroTrasDisable = contenedor.RegistroAlDeshabilitar;
                     r.SoDeltaOnDisableCiclo1 =
                         contenedor.OnDisableVeces - onDisableBase;
@@ -387,7 +387,7 @@ namespace GlassEngine.Core.Scripts
                     int reOffBase = reentrante?.OnDisableVeces ?? -1;
                     // Segundo ciclo (Stop → Play): exactamente un
                     // OnEnable más y registro sin duplicar.
-                    RuntimeBridge.ResetUserStatics();
+                    RuntimeBridge.ResetUserStaticsNucleo();
                     r.SoDeltaOnEnableCiclo2 =
                         contenedor.OnEnableVeces - onEnableBase;
                     r.SoRegistroTrasCiclo2 = contenedor.RegistroRuntime.Count;
