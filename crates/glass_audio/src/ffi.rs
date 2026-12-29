@@ -348,6 +348,7 @@ pub unsafe extern "C" fn glass_audio_play_2d_on_bus_filtros(
 /// `clip_utf8`/`bus_utf8` null o cadenas C válidas; `filtros` null
 /// o puntero legible a `FiltrosFuenteFfi` durante la llamada.
 #[no_mangle]
+#[allow(clippy::too_many_arguments)] // espejo FFI del puente C#: los argumentos son el contrato
 pub unsafe extern "C" fn glass_audio_play_3d_on_bus_filtros(
     clip_utf8: *const c_char,
     bus_utf8: *const c_char,
