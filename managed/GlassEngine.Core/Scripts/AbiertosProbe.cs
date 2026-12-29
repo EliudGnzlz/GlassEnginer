@@ -306,6 +306,10 @@ namespace GlassEngine.Core.Scripts
                 + "\"fields\":{\"m_Contents\":{\"$ref\":{\"entity\":"
                 + contenido.EntityId + "}}}}";
             host.ApplyScriptData(System.Text.Encoding.UTF8.GetBytes(sobre));
+            // .153: Awake ya no corre dentro de la aplicación del
+            // sobre; corre diferido (BeginFrame). Aquí se entrega
+            // la activación ya fuera de la aplicación.
+            host.NotifyActiveChanged(true);
             r.AwakeVioContents = ContadorAwake.AwakeVioContents;
 
             // .153 lote real: primera pasada activa el objeto con
