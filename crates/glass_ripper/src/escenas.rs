@@ -6,7 +6,9 @@
 use std::collections::{HashMap, HashSet};
 
 use glass_core::scene::{
-    AmbientComponent, AnimatorData, AudioSourceData, CameraData, CanvasData, CanvasGroupData,
+    AmbientComponent, AnimatorData, AudioDistortionFilterData, AudioEchoFilterData,
+    AudioFiltersData, AudioPassFilterData, AudioReverbFilterData, AudioSourceData, CameraData,
+    CanvasData, CanvasGroupData,
     FogData, JointData, LightData, LightmapData, MeshData, PostComponent,
     ParticleEmitterData, ScriptComponentData, TransformData, WheelData, TAG_CAMARA_PRINCIPAL,
 };
@@ -801,6 +803,77 @@ fn rueda_de(v: &Value) -> WheelData {
     w
 }
 
+/// Valor de filtro acotado al rango de Unity; ausente o no finito
+/// deja el defecto, como hace Unity al cargar.
+fn filtro_acotado(v: &Value, clave: &str, defecto: f32, min: f32, max: f32) -> f32 {
+    match flotante(v, clave) {
+        Some(x) if x.is_finite() => x.clamp(min, max),
+        _ => defecto,
+    }
+}
+
+/// Filtro de audio de Unity (clases 164/165/168/169/170) →
+/// `AudioFiltersData`. Campos serializados del YAML de Unity
+/// (manual de cada filtro); `m_Enabled` ausente = encendido, como
+/// el resto de componentes. Si el GameObject trae dos filtros del
+/// mismo tipo (Unity lo permite y conserva ambos; decisión del
+/// motor, como AudioSource en esta conversión), se usa el último.
+fn aplicar_filtro_audio(filtros: &mut AudioFiltersData, clase: i32, v: &Value) {
+    let enabled = campo(v, "m_Enabled").is_none() || booleano(v, "m_Enabled");
+    match clase {
+        169 => {
+            filtros.low_pass = Some(AudioPassFilterData {
+                enabled,
+                cutoff_frequency: filtro_acotado(v, "m_CutoffFrequency", 5000.0, 10.0, 22000.0),
+                resonance_q: filtro_acotado(v, "m_LowpassResonanceQ", 1.0, 1.0, 10.0),
+            });
+        }
+        165 => {
+            filtros.high_pass = Some(AudioPassFilterData {
+                enabled,
+                cutoff_frequency: filtro_acotado(v, "m_CutoffFrequency", 5000.0, 10.0, 22000.0),
+                resonance_q: filtro_acotado(v, "m_HighpassResonanceQ", 1.0, 1.0, 10.0),
+            });
+        }
+        170 => {
+            filtros.distortion = Some(AudioDistortionFilterData {
+                enabled,
+                distortion_level: filtro_acotado(v, "m_DistortionLevel", 0.5, 0.0, 1.0),
+            });
+        }
+        168 => {
+            filtros.echo = Some(AudioEchoFilterData {
+                enabled,
+                delay: filtro_acotado(v, "m_Delay", 500.0, 10.0, 5000.0),
+                decay_ratio: filtro_acotado(v, "m_DecayRatio", 0.5, 0.0, 1.0),
+                dry_mix: filtro_acotado(v, "m_DryMix", 1.0, 0.0, 1.0),
+                wet_mix: filtro_acotado(v, "m_WetMix", 1.0, 0.0, 1.0),
+            });
+        }
+        164 => {
+            filtros.reverb = Some(AudioReverbFilterData {
+                enabled,
+                reverb_preset: entero_de(v, "m_ReverbPreset").unwrap_or(1).clamp(0, 27) as i32,
+                dry_level: filtro_acotado(v, "m_DryLevel", 0.0, -10000.0, 0.0),
+                room: filtro_acotado(v, "m_Room", -1000.0, -10000.0, 0.0),
+                room_hf: filtro_acotado(v, "m_RoomHF", -100.0, -10000.0, 0.0),
+                room_lf: filtro_acotado(v, "m_RoomLF", 0.0, -10000.0, 0.0),
+                decay_time: filtro_acotado(v, "m_DecayTime", 1.49, 0.1, 20.0),
+                decay_hf_ratio: filtro_acotado(v, "m_DecayHFRatio", 0.83, 0.1, 2.0),
+                reflections_level: filtro_acotado(v, "m_ReflectionsLevel", -2602.0, -10000.0, 1000.0),
+                reflections_delay: filtro_acotado(v, "m_ReflectionsDelay", 0.007, 0.0, 0.3),
+                reverb_level: filtro_acotado(v, "m_ReverbLevel", 200.0, -10000.0, 2000.0),
+                reverb_delay: filtro_acotado(v, "m_ReverbDelay", 0.011, 0.0, 0.1),
+                hf_reference: filtro_acotado(v, "m_HFReference", 5000.0, 1000.0, 20000.0),
+                lf_reference: filtro_acotado(v, "m_LFReference", 250.0, 20.0, 1000.0),
+                density: filtro_acotado(v, "m_Density", 100.0, 0.0, 100.0),
+                diffusion: filtro_acotado(v, "m_Diffusion", 100.0, 0.0, 100.0),
+            });
+        }
+        _ => {}
+    }
+}
+
 /// Límite/drive de joint Unity → [limit|spring, bounciness|damper, contact|fuerza].
 fn limite_de(v: &Value, clave: &str, nombres: [&str; 3]) -> Option<[f32; 3]> {
     let c = campo(v, clave)?;
@@ -942,6 +1015,7 @@ fn joint_de(clase: i32, v: &Value) -> JointData {
 fn entidad_vacia(id: u64) -> EntityData {
     EntityData {
         canvas_group: None,
+        audio_filters: None,
         id,
         active: true,
         name: String::new(),
@@ -1302,6 +1376,14 @@ impl<'c, 'a> Estado<'c, 'a> {
                         .is_none_or(|_| booleano(v, "m_BlocksRaycasts")),
                     ignore_parent_groups: booleano(v, "m_IgnoreParentGroups"),
                 });
+            }
+            // Filtros de audio (.151): los valores serializados de
+            // Unity viajan en `audio_filters`; sin esto el filtro
+            // materializado nacía con los defectos y el valor
+            // autorado se perdía (deuda marcada por NVIDIA en .150).
+            164 | 165 | 168 | 169 | 170 => {
+                let filtros = e.audio_filters.get_or_insert_with(Default::default);
+                aplicar_filtro_audio(filtros, doc.clase, v);
             }
             95 => e.animator = Some(self.animator(v)),
             114 => {
@@ -4452,6 +4534,179 @@ Canvas:
             !avisos.iter().any(|a| a.contains("documentos omitidos")),
             "avisos: {avisos:?}"
         );
+    }
+
+    #[test]
+    fn filtros_audio_serializados_importan_valores_y_acotan() {
+        // .151: clases 164/165/168/169/170 con valores autorados
+        // (uno apagado, varios fuera de rango) viajan a
+        // `audio_filters`; sin esto nacían con los defectos.
+        let texto = r#"%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1
+GameObject:
+  m_Component:
+  - component: {fileID: 2}
+  - component: {fileID: 164}
+  - component: {fileID: 165}
+  - component: {fileID: 168}
+  - component: {fileID: 169}
+  - component: {fileID: 170}
+  m_Layer: 0
+  m_Name: FuenteFiltrada
+  m_TagString: Untagged
+  m_IsActive: 1
+--- !u!4 &2
+Transform:
+  m_GameObject: {fileID: 1}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!169 &169
+AudioLowPassFilter:
+  m_GameObject: {fileID: 1}
+  m_Enabled: 1
+  m_CutoffFrequency: 1200
+  m_LowpassResonanceQ: 99
+--- !u!165 &165
+AudioHighPassFilter:
+  m_GameObject: {fileID: 1}
+  m_Enabled: 0
+  m_CutoffFrequency: 300
+  m_HighpassResonanceQ: 2.5
+--- !u!170 &170
+AudioDistortionFilter:
+  m_GameObject: {fileID: 1}
+  m_Enabled: 1
+  m_DistortionLevel: 0.75
+--- !u!168 &168
+AudioEchoFilter:
+  m_GameObject: {fileID: 1}
+  m_Enabled: 1
+  m_Delay: 250
+  m_DecayRatio: 0.4
+  m_DryMix: 0.8
+  m_WetMix: 0.6
+--- !u!164 &164
+AudioReverbFilter:
+  m_GameObject: {fileID: 1}
+  m_Enabled: 1
+  m_ReverbPreset: 8
+  m_DryLevel: -500
+  m_Room: -2000
+  m_RoomHF: -300
+  m_RoomLF: -100
+  m_DecayTime: 3.5
+  m_DecayHFRatio: 1.2
+  m_ReflectionsLevel: -1000
+  m_ReflectionsDelay: 0.05
+  m_ReverbLevel: 500
+  m_ReverbDelay: 0.03
+  m_HFReference: 8000
+  m_LFReference: 200
+  m_Density: 80
+  m_Diffusion: 70
+"#;
+        let (ents, _avisos) = convertir_escena_interno(texto, &ctx(), &HashMap::new());
+        assert_eq!(ents.len(), 1);
+        let f = ents[0].audio_filters.expect("filtros importados");
+        let low = f.low_pass.expect("low_pass");
+        assert!(low.enabled && casi(low.cutoff_frequency, 1200.0));
+        assert!(
+            casi(low.resonance_q, 10.0),
+            "Q acotado a 10: {}",
+            low.resonance_q
+        );
+        let high = f.high_pass.expect("high_pass");
+        assert!(!high.enabled && casi(high.cutoff_frequency, 300.0) && casi(high.resonance_q, 2.5));
+        let dist = f.distortion.expect("distortion");
+        assert!(dist.enabled && casi(dist.distortion_level, 0.75));
+        let echo = f.echo.expect("echo");
+        assert!(echo.enabled && casi(echo.delay, 250.0) && casi(echo.decay_ratio, 0.4));
+        assert!(casi(echo.dry_mix, 0.8) && casi(echo.wet_mix, 0.6));
+        let rev = f.reverb.expect("reverb");
+        assert!(rev.enabled && rev.reverb_preset == 8);
+        assert!(
+            casi(rev.decay_time, 3.5) && casi(rev.room, -2000.0) && casi(rev.reverb_level, 500.0)
+        );
+        assert!(casi(rev.hf_reference, 8000.0) && casi(rev.density, 80.0));
+        for nombre in [
+            "AudioLowPassFilter",
+            "AudioHighPassFilter",
+            "AudioDistortionFilter",
+            "AudioEchoFilter",
+            "AudioReverbFilter",
+        ] {
+            assert!(
+                ents[0].components.iter().any(|x| x == nombre),
+                "falta {nombre}"
+            );
+        }
+        // Ida y vuelta JSON: el puente C# lee estas claves exactas.
+        let json = serde_json::to_string(&f).unwrap();
+        for clave in [
+            "low_pass",
+            "cutoff_frequency",
+            "high_pass",
+            "distortion_level",
+            "decay_ratio",
+            "reverb_preset",
+            "decay_time",
+        ] {
+            assert!(json.contains(clave), "JSON sin {clave}: {json}");
+        }
+        let vuelta: glass_core::scene::AudioFiltersData = serde_json::from_str(&json).unwrap();
+        assert_eq!(vuelta, f);
+
+        // Bordes (peces .151): m_Enabled ausente = encendido,
+        // duplicado del mismo tipo = último (decisión del motor),
+        // preset fuera de rango acotado a 0..=27.
+        let texto2 = r#"%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1
+GameObject:
+  m_Component:
+  - component: {fileID: 2}
+  - component: {fileID: 169}
+  - component: {fileID: 269}
+  - component: {fileID: 164}
+  m_Layer: 0
+  m_Name: Bordes
+  m_TagString: Untagged
+  m_IsActive: 1
+--- !u!4 &2
+Transform:
+  m_GameObject: {fileID: 1}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!169 &169
+AudioLowPassFilter:
+  m_GameObject: {fileID: 1}
+  m_CutoffFrequency: 900
+  m_LowpassResonanceQ: 2
+--- !u!169 &269
+AudioLowPassFilter:
+  m_GameObject: {fileID: 1}
+  m_Enabled: 0
+  m_CutoffFrequency: 700
+  m_LowpassResonanceQ: 3
+--- !u!164 &164
+AudioReverbFilter:
+  m_GameObject: {fileID: 1}
+  m_ReverbPreset: 99
+"#;
+        let (ents2, _) = convertir_escena_interno(texto2, &ctx(), &HashMap::new());
+        let f2 = ents2[0].audio_filters.expect("filtros borde");
+        let low2 = f2.low_pass.expect("low_pass borde");
+        assert!(!low2.enabled && casi(low2.cutoff_frequency, 700.0), "último duplicado manda");
+        let rev2 = f2.reverb.expect("reverb borde");
+        assert!(rev2.enabled, "m_Enabled ausente = encendido");
+        assert_eq!(rev2.reverb_preset, 27);
     }
 
     #[test]

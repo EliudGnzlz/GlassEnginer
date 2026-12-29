@@ -476,8 +476,15 @@ namespace UnityEngine
         /// GameObject, si suena; y si el GameObject lleva el
         /// AudioListener, a la cadena del oyente (procesa todo).
         /// </summary>
+        // Contador de supresión (.151): al aplicar valores
+        // serializados los setters no empujan estado a medias ni
+        // un filtro apagado encendido por defecto; se empuja una
+        // vez al final con el estado completo.
+        private static int _suprimirEmpuje;
+
         internal static void Empujar(Component filtro)
         {
+            if (_suprimirEmpuje > 0) return;
             var go = filtro.gameObject;
             if (go == null) return;
             go.GetComponent<AudioSource>()?.AplicarFiltrosEnCaliente();
@@ -488,6 +495,97 @@ namespace UnityEngine
 
         internal static float Acotar(float v, float min, float max, float defecto)
             => float.IsFinite(v) ? Math.Clamp(v, min, max) : defecto;
+
+        /// <summary>
+        /// Aplica los valores serializados importados (.151) al
+        /// filtro recién materializado desde la escena: en Unity el
+        /// componente ya viene con sus valores autorados. Los
+        /// setters acotan; el empuje a la fuente/listener vivos se
+        /// suprime durante la aplicación y se hace una vez al final
+        /// con el estado completo (un filtro apagado nunca procesa
+        /// encendido por defecto). Sin JSON (sin
+        /// puente o entidad sin filtros) quedan los defectos.
+        /// </summary>
+        internal static void AplicarSerializado(Component filtro, ulong entityId)
+        {
+            string? json = RuntimeBridge.AudioFiltersJson(entityId);
+            if (string.IsNullOrEmpty(json)) return;
+            _suprimirEmpuje++;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                var raiz = doc.RootElement;
+                switch (filtro)
+                {
+                    case AudioLowPassFilter low when raiz.TryGetProperty("low_pass", out var lp):
+                        low.cutoffFrequency = Num(lp, "cutoff_frequency", low.cutoffFrequency);
+                        low.lowpassResonanceQ = Num(lp, "resonance_q", low.lowpassResonanceQ);
+                        low.enabled = Bool(lp, "enabled", low.enabled);
+                        break;
+                    case AudioHighPassFilter high when raiz.TryGetProperty("high_pass", out var hp):
+                        high.cutoffFrequency = Num(hp, "cutoff_frequency", high.cutoffFrequency);
+                        high.highpassResonanceQ = Num(hp, "resonance_q", high.highpassResonanceQ);
+                        high.enabled = Bool(hp, "enabled", high.enabled);
+                        break;
+                    case AudioDistortionFilter dist when raiz.TryGetProperty("distortion", out var di):
+                        dist.distortionLevel = Num(di, "distortion_level", dist.distortionLevel);
+                        dist.enabled = Bool(di, "enabled", dist.enabled);
+                        break;
+                    case AudioEchoFilter echo when raiz.TryGetProperty("echo", out var ec):
+                        echo.delay = Num(ec, "delay", echo.delay);
+                        echo.decayRatio = Num(ec, "decay_ratio", echo.decayRatio);
+                        echo.dryMix = Num(ec, "dry_mix", echo.dryMix);
+                        echo.wetMix = Num(ec, "wet_mix", echo.wetMix);
+                        echo.enabled = Bool(ec, "enabled", echo.enabled);
+                        break;
+                    case AudioReverbFilter reverb when raiz.TryGetProperty("reverb", out var rv):
+                        // Preset primero (peces .151): si el setter
+                        // cargara el bundle del preset como Unity,
+                        // los valores serializados de abajo mandan,
+                        // igual que al deserializar en Unity.
+                        if (rv.TryGetProperty("reverb_preset", out var preset)
+                            && preset.TryGetInt32(out int presetValor)
+                            && presetValor >= 0 && presetValor <= 27)
+                            reverb.reverbPreset = (AudioReverbPreset)presetValor;
+                        reverb.dryLevel = Num(rv, "dry_level", reverb.dryLevel);
+                        reverb.room = Num(rv, "room", reverb.room);
+                        reverb.roomHF = Num(rv, "room_hf", reverb.roomHF);
+                        reverb.roomLF = Num(rv, "room_lf", reverb.roomLF);
+                        reverb.decayTime = Num(rv, "decay_time", reverb.decayTime);
+                        reverb.decayHFRatio = Num(rv, "decay_hf_ratio", reverb.decayHFRatio);
+                        reverb.reflectionsLevel = Num(rv, "reflections_level", reverb.reflectionsLevel);
+                        reverb.reflectionsDelay = Num(rv, "reflections_delay", reverb.reflectionsDelay);
+                        reverb.reverbLevel = Num(rv, "reverb_level", reverb.reverbLevel);
+                        reverb.reverbDelay = Num(rv, "reverb_delay", reverb.reverbDelay);
+                        reverb.hfReference = Num(rv, "hf_reference", reverb.hfReference);
+                        reverb.lfReference = Num(rv, "lf_reference", reverb.lfReference);
+                        reverb.density = Num(rv, "density", reverb.density);
+                        reverb.diffusion = Num(rv, "diffusion", reverb.diffusion);
+                        reverb.enabled = Bool(rv, "enabled", reverb.enabled);
+                        break;
+                }
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // JSON ilegible del puente: quedan los defectos de
+                // Unity, nunca un filtro a medias.
+            }
+            finally
+            {
+                _suprimirEmpuje--;
+            }
+            Empujar(filtro);
+        }
+
+        private static float Num(System.Text.Json.JsonElement obj, string clave, float defecto)
+            => obj.TryGetProperty(clave, out var v) && v.TryGetSingle(out float f) && float.IsFinite(f)
+                ? f : defecto;
+
+        private static bool Bool(System.Text.Json.JsonElement obj, string clave, bool defecto)
+            => obj.TryGetProperty(clave, out var v)
+                && (v.ValueKind == System.Text.Json.JsonValueKind.True
+                    || v.ValueKind == System.Text.Json.JsonValueKind.False)
+                ? v.GetBoolean() : defecto;
     }
 
     /// <summary>

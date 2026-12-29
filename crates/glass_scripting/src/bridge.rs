@@ -1133,6 +1133,13 @@ pub trait SceneBridge: Send + Sync + 'static {
         false
     }
 
+    /// Filtros de audio serializados de la entidad como JSON
+    /// (`AudioFiltersData`, .151): la fachada los aplica al
+    /// materializar cada filtro importado. `None` sin filtros.
+    fn audio_filters_json(&self, _entity_id: u64) -> Option<String> {
+        None
+    }
+
     /// Clases de script declaradas por la entidad: la fachada las usa
     /// para materializar el componente en GetComponent antes de que
     /// la reconciliación del frame cree la instancia (Unity devuelve
@@ -2951,6 +2958,15 @@ pub(crate) fn set_canvas_group(entity_id: u64, alpha: f32, banderas: i32) -> boo
         cell.set_canvas_group(entity_id, alpha, banderas)
     } else {
         false
+    }
+}
+
+/// JSON de filtros de audio serializados según el puente instalado.
+pub(crate) fn audio_filters_json(entity_id: u64) -> Option<String> {
+    if let Ok(cell) = get_bridge_cell().read() {
+        cell.audio_filters_json(entity_id)
+    } else {
+        None
     }
 }
 

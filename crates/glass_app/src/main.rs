@@ -1518,6 +1518,12 @@ impl SceneBridge for EngineSceneBridge {
         true
     }
 
+    fn audio_filters_json(&self, entity_id: u64) -> Option<String> {
+        let state = self.scene_state.lock().ok()?;
+        let filtros = state.get_entity(entity_id)?.audio_filters?;
+        serde_json::to_string(&filtros).ok()
+    }
+
     fn entity_script_classes(&self, entity_id: u64) -> Vec<String> {
         let Ok(state) = self.scene_state.lock() else {
             return Vec::new();

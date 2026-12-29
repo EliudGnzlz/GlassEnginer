@@ -1030,6 +1030,164 @@ impl Default for AudioSourceData {
     }
 }
 
+/// Filtro paso-bajo/paso-alto serializado de Unity (clases 169/165):
+/// cutoff 10..22000 Hz y Q 1..10, defectos de Unity 5000/1.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AudioPassFilterData {
+    #[serde(default = "verdadero_audio")]
+    pub enabled: bool,
+    #[serde(default = "cutoff_defecto")]
+    pub cutoff_frequency: f32,
+    #[serde(default = "uno_audio")]
+    pub resonance_q: f32,
+}
+
+fn verdadero_audio() -> bool { true }
+fn uno_audio() -> f32 { 1.0 }
+fn cutoff_defecto() -> f32 { 5000.0 }
+
+impl Default for AudioPassFilterData {
+    fn default() -> Self {
+        Self { enabled: true, cutoff_frequency: 5000.0, resonance_q: 1.0 }
+    }
+}
+
+/// Filtro de distorsión serializado de Unity (clase 170): nivel
+/// 0..1, defecto 0.5.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AudioDistortionFilterData {
+    #[serde(default = "verdadero_audio")]
+    pub enabled: bool,
+    #[serde(default = "mitad_audio")]
+    pub distortion_level: f32,
+}
+
+fn mitad_audio() -> f32 { 0.5 }
+
+impl Default for AudioDistortionFilterData {
+    fn default() -> Self {
+        Self { enabled: true, distortion_level: 0.5 }
+    }
+}
+
+/// Filtro de eco serializado de Unity (clase 168): delay 10..5000
+/// ms (defecto 500), decayRatio 0..1 (0.5), dry/wet 0..1 (1).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AudioEchoFilterData {
+    #[serde(default = "verdadero_audio")]
+    pub enabled: bool,
+    #[serde(default = "delay_defecto")]
+    pub delay: f32,
+    #[serde(default = "mitad_audio")]
+    pub decay_ratio: f32,
+    #[serde(default = "uno_audio")]
+    pub dry_mix: f32,
+    #[serde(default = "uno_audio")]
+    pub wet_mix: f32,
+}
+
+fn delay_defecto() -> f32 { 500.0 }
+
+impl Default for AudioEchoFilterData {
+    fn default() -> Self {
+        Self { enabled: true, delay: 500.0, decay_ratio: 0.5, dry_mix: 1.0, wet_mix: 1.0 }
+    }
+}
+
+/// Filtro de reverberación serializado de Unity (clase 164), con
+/// todos los mandos de la API y los defectos que la fachada C# ya
+/// usa (.150). `reverb_preset` es el entero de AudioReverbPreset
+/// (0 Off .. 27 User).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AudioReverbFilterData {
+    #[serde(default = "verdadero_audio")]
+    pub enabled: bool,
+    #[serde(default = "preset_defecto")]
+    pub reverb_preset: i32,
+    #[serde(default)]
+    pub dry_level: f32,
+    #[serde(default = "room_defecto")]
+    pub room: f32,
+    #[serde(default = "room_hf_defecto")]
+    pub room_hf: f32,
+    #[serde(default)]
+    pub room_lf: f32,
+    #[serde(default = "decay_time_defecto")]
+    pub decay_time: f32,
+    #[serde(default = "decay_hf_defecto")]
+    pub decay_hf_ratio: f32,
+    #[serde(default = "reflections_level_defecto")]
+    pub reflections_level: f32,
+    #[serde(default = "reflections_delay_defecto")]
+    pub reflections_delay: f32,
+    #[serde(default = "reverb_level_defecto")]
+    pub reverb_level: f32,
+    #[serde(default = "reverb_delay_defecto")]
+    pub reverb_delay: f32,
+    #[serde(default = "cutoff_defecto")]
+    pub hf_reference: f32,
+    #[serde(default = "lf_reference_defecto")]
+    pub lf_reference: f32,
+    #[serde(default = "cien_audio")]
+    pub density: f32,
+    #[serde(default = "cien_audio")]
+    pub diffusion: f32,
+}
+
+fn preset_defecto() -> i32 { 1 }
+fn room_defecto() -> f32 { -1000.0 }
+fn room_hf_defecto() -> f32 { -100.0 }
+fn decay_time_defecto() -> f32 { 1.49 }
+fn decay_hf_defecto() -> f32 { 0.83 }
+fn reflections_level_defecto() -> f32 { -2602.0 }
+fn reflections_delay_defecto() -> f32 { 0.007 }
+fn reverb_level_defecto() -> f32 { 200.0 }
+fn reverb_delay_defecto() -> f32 { 0.011 }
+fn lf_reference_defecto() -> f32 { 250.0 }
+fn cien_audio() -> f32 { 100.0 }
+
+impl Default for AudioReverbFilterData {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            reverb_preset: 1,
+            dry_level: 0.0,
+            room: -1000.0,
+            room_hf: -100.0,
+            room_lf: 0.0,
+            decay_time: 1.49,
+            decay_hf_ratio: 0.83,
+            reflections_level: -2602.0,
+            reflections_delay: 0.007,
+            reverb_level: 200.0,
+            reverb_delay: 0.011,
+            hf_reference: 5000.0,
+            lf_reference: 250.0,
+            density: 100.0,
+            diffusion: 100.0,
+        }
+    }
+}
+
+/// Filtros de audio serializados de la entidad (.151): los valores
+/// importados de Unity (clases 164/165/168/169/170) que la fachada
+/// C# aplica al materializar cada filtro, como Unity entrega el
+/// componente ya con sus valores. Sin filtros, el campo no se
+/// escribe y las escenas viejas no cambian.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct AudioFiltersData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_pass: Option<AudioPassFilterData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high_pass: Option<AudioPassFilterData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distortion: Option<AudioDistortionFilterData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub echo: Option<AudioEchoFilterData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverb: Option<AudioReverbFilterData>,
+}
+
 /// Tag de Unity que identifica la cámara principal (`Camera.main`):
 /// «The first enabled Camera component that is tagged MainCamera»
 /// (docs oficiales de Unity). El motor mantiene además `is_main`
@@ -4545,6 +4703,11 @@ pub struct EntityData {
     /// defecto (alfa 1) si solo está el marcador en `components`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas_group: Option<CanvasGroupData>,
+    /// Filtros de audio serializados importados (.151).
+    /// `#[serde(default)]`: las escenas anteriores no traen el
+    /// campo y los filtros nacen con los defectos de Unity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_filters: Option<AudioFiltersData>,
     pub rect_transform: Option<RectTransformData>,
     pub ui_text: Option<UITextData>,
     pub ui_button: Option<UIButtonData>,
@@ -5015,6 +5178,7 @@ impl EntityData {
             shadow: None,
             canvas,
             canvas_group: None,
+            audio_filters: None,
             rect_transform,
             ui_text,
             ui_button,

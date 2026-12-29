@@ -4428,6 +4428,13 @@ private int _layer;
                 nativo.gameObject = this;
                 nativo.name = type.Name;
                 AddComponentInternal(nativo);
+                // Filtro de audio importado (.151): nace con los
+                // valores serializados de la escena, como Unity
+                // entrega el componente; sin esto nacía con los
+                // defectos y el valor autorado se perdía.
+                if (nativo is AudioLowPassFilter or AudioHighPassFilter
+                    or AudioDistortionFilter or AudioReverbFilter or AudioEchoFilter)
+                    FiltrosAudio.AplicarSerializado(nativo, EntityId);
                 return nativo;
             }
             if ((type == typeof(CharacterController) || type == typeof(Collider))

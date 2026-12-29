@@ -1088,6 +1088,7 @@ mod tests {
     fn entidad(id: u64, parent: Option<u64>, children: Vec<u64>) -> EntityData {
         EntityData {
             canvas_group: None,
+            audio_filters: None,
             id,
             active: true,
             name: format!("E{id}"),

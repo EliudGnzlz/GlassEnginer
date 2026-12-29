@@ -3534,6 +3534,10 @@ pub struct SceneQueryCallbacks {
     pub canvas_group_get: unsafe extern "C" fn(u64, *mut f32, *mut i32) -> i32,
     pub canvas_group_set: extern "C" fn(u64, f32, i32) -> i32,
     pub cursor_set: extern "C" fn(i32, i32),
+    // Filtros de audio serializados (.151, al final de la tabla,
+    // mismo orden que en C#): JSON de AudioFiltersData con el
+    // patrón de búfer de la casa; vacío si la entidad no trae.
+    pub audio_filters_json: unsafe extern "C" fn(u64, *mut c_char, usize) -> i32,
 }
 
 /// La tabla vive en estático: su dirección es válida todo el proceso.
@@ -3552,6 +3556,7 @@ pub static SCENE_QUERY_CALLBACKS: SceneQueryCallbacks = SceneQueryCallbacks {
     canvas_group_get: scene_canvas_group_get,
     canvas_group_set: scene_canvas_group_set,
     cursor_set: scene_cursor_set,
+    audio_filters_json: scene_audio_filters_json,
 };
 
 /// CanvasGroup serializado de la entidad para la fachada.
@@ -3588,6 +3593,19 @@ pub extern "C" fn scene_canvas_group_set(entity_id: u64, alpha: f32, banderas: i
 /// ventana (grab + visibilidad) como Unity.
 pub extern "C" fn scene_cursor_set(modo: i32, visible: i32) {
     crate::bridge::set_cursor(modo, visible != 0);
+}
+
+/// JSON de filtros de audio serializados de la entidad (.151), con
+/// el patrón de búfer de la casa; vacío sin filtros.
+/// # Safety
+/// `out` debe ser null o apuntar a memoria válida para `cap` bytes.
+pub unsafe extern "C" fn scene_audio_filters_json(
+    entity_id: u64,
+    out: *mut c_char,
+    cap: usize,
+) -> i32 {
+    let json = crate::bridge::audio_filters_json(entity_id).unwrap_or_default();
+    unsafe { copy_str_to_buf(&json, out, cap) }
 }
 
 /// Número de entidades de la escena viva; `BRIDGE_ERR_NOT_FOUND` si el

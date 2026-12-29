@@ -4839,6 +4839,9 @@ public static int UiSetPivot(ulong entityId, float x, float y)
         public IntPtr CanvasGroupGet;
         public IntPtr CanvasGroupSet;
         public IntPtr CursorSet;
+        // Filtros de audio serializados (.151, al final, mismo
+        // orden que en Rust).
+        public IntPtr AudioFiltersJson;
     }
 
     private delegate ulong SceneFindEntityByNameDelegate(IntPtr ptr, UIntPtr len);
@@ -4855,6 +4858,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private delegate int SceneCanvasGroupGetDelegate(ulong entityId, out float alpha, out int banderas);
     private delegate int SceneCanvasGroupSetDelegate(ulong entityId, float alpha, int banderas);
     private delegate void SceneCursorSetDelegate(int modo, int visible);
+    private delegate int SceneAudioFiltersJsonDelegate(ulong entityId, IntPtr buffer, UIntPtr cap);
 
     private static SceneFindEntityByNameDelegate? _sceneFindEntityByName;
     private static SceneFindEntitiesByTagDelegate? _sceneFindEntitiesByTag;
@@ -4870,6 +4874,7 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     private static SceneCanvasGroupGetDelegate? _sceneCanvasGroupGet;
     private static SceneCanvasGroupSetDelegate? _sceneCanvasGroupSet;
     private static SceneCursorSetDelegate? _sceneCursorSet;
+    private static SceneAudioFiltersJsonDelegate? _sceneAudioFiltersJson;
 
     /// <summary>True cuando Rust conectó el puente de consultas.</summary>
     public static bool SceneQueryBridgeAvailable => _sceneFindEntityByName is not null;
@@ -4909,6 +4914,8 @@ public static int UiSetPivot(ulong entityId, float x, float y)
             _sceneCanvasGroupSet = Marshal.GetDelegateForFunctionPointer<SceneCanvasGroupSetDelegate>(cb.CanvasGroupSet);
         if (cb.CursorSet != IntPtr.Zero)
             _sceneCursorSet = Marshal.GetDelegateForFunctionPointer<SceneCursorSetDelegate>(cb.CursorSet);
+        if (cb.AudioFiltersJson != IntPtr.Zero)
+            _sceneAudioFiltersJson = Marshal.GetDelegateForFunctionPointer<SceneAudioFiltersJsonDelegate>(cb.AudioFiltersJson);
 
         Log(2, "GlassEngine.Core SceneQueryBridge inicializado exitosamente desde Rust.");
     }
@@ -4999,6 +5006,14 @@ public static int UiSetPivot(ulong entityId, float x, float y)
     /// <summary>Cursor.lockState/visible: la app aplica grab y visibilidad a la ventana.</summary>
     public static void CursorSet(int modo, bool visible)
         => _sceneCursorSet?.Invoke(modo, visible ? 1 : 0);
+
+    /// <summary>JSON de filtros de audio serializados de la entidad (.151); null sin filtros o sin puente.</summary>
+    public static string? AudioFiltersJson(ulong entityId)
+    {
+        if (_sceneAudioFiltersJson is null) return null;
+        string? json = ReadNativeString((buf, cap) => _sceneAudioFiltersJson(entityId, buf, cap));
+        return string.IsNullOrEmpty(json) ? null : json;
+    }
 
     /// <summary>Clases de script declaradas por la entidad (JSON del puente).</summary>
     public static string[] EntityScriptClasses(ulong entityId)
