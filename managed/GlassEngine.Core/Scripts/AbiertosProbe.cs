@@ -178,6 +178,10 @@ namespace GlassEngine.Core.Scripts
             public int SoRegistroTrasCiclo2;
         }
 
+        // Pasadas .152 ya corridas en este proceso (2 ciclos SO
+        // por pasada); ver descuento en la sección SO de Medir.
+        private static int s_ciclosSonda152;
+
         private const string Ns = "GlassEngine.Core.Scripts";
         private const string Asm = "GlassEngine.Core";
 
@@ -328,8 +332,17 @@ namespace GlassEngine.Core.Scripts
                 var otra = ScriptableObject.ResolverDesdeJson(
                     "sonda146", 100, doc.RootElement, null, Warn);
                 r.SoParametrosVistos = contenedor?.m_Hijo?.ParametrosVistos ?? -1;
-                r.SoOnEnableHijo = contenedor?.m_Hijo?.OnEnableVeces ?? -1;
-                r.SoOnEnableContenedor = contenedor?.OnEnableVeces ?? -1;
+                // .152: descontar los ciclos de domain reload que
+                // esta misma sonda ya corrió en pasadas anteriores
+                // del proceso (el lector Rust la llama dos veces):
+                // lo medido .146 es el OnEnable de la resolución
+                // en frío, exactamente 1.
+                r.SoOnEnableHijo = contenedor?.m_Hijo is { } hijoSonda
+                    ? hijoSonda.OnEnableVeces - 2 * s_ciclosSonda152
+                    : -1;
+                r.SoOnEnableContenedor = contenedor is not null
+                    ? contenedor.OnEnableVeces - 2 * s_ciclosSonda152
+                    : -1;
                 r.SoSegundaMismaInstancia =
                     ReferenceEquals(contenedor, otra) ? 1 : 0;
 
@@ -365,6 +378,7 @@ namespace GlassEngine.Core.Scripts
                     r.SoDeltaOnEnableCiclo2 =
                         contenedor.OnEnableVeces - onEnableBase;
                     r.SoRegistroTrasCiclo2 = contenedor.RegistroRuntime.Count;
+                    s_ciclosSonda152++;
                 }
             }
 
